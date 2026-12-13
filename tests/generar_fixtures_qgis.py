@@ -301,6 +301,41 @@ def qml_categoria_oculta_no_soportada():
     _guardar_qml(capa, "categoria_oculta_no_soportada.qml")
 
 
+def qml_categoria_oculta_con_resto():
+    """Categoria OCULTA + «todos los demas» (R-03). QGIS no dibuja la oculta;
+    hasta la v0.5.1 ArcMap la mandaba al simbolo por defecto y la pintaba.
+    Poligonos (A roja, B oculta) y puntos (hito azul, vertice oculto con una
+    flecha, sin equivalente: su simbolo no debe parsearse). Imprime si QGIS
+    dibuja cada entidad (willRenderFeature)."""
+    from qgis.core import QgsRenderContext
+    poligonos = _vectorial("poligonos.shp", "Oculta con resto")
+    oculta = QgsRendererCategory("B", _relleno("#377eb8", 0.26), "Tipo B")
+    oculta.setRenderState(False)
+    poligonos.setRenderer(QgsCategorizedSymbolRenderer("TIPO", [
+        QgsRendererCategory("A", _relleno("#e41a1c", 0.26), "Tipo A"), oculta,
+        QgsRendererCategory(None, _relleno("#999999", 0.26),
+                            "Todos los demas valores")]))
+    _guardar_qml(poligonos, "categoria_oculta_con_resto.qml")
+    puntos = _vectorial("puntos.shp", "Oculta con resto")
+    oculta = QgsRendererCategory("vertice", QgsMarkerSymbol.createSimple(
+        {"name": "arrow", "color": "#e41a1c", "size": "3"}), "Vertice")
+    oculta.setRenderState(False)
+    puntos.setRenderer(QgsCategorizedSymbolRenderer("TIPO", [
+        QgsRendererCategory("hito", QgsMarkerSymbol.createSimple(
+            {"name": "circle", "color": "#377eb8", "size": "3"}), "Hito"),
+        oculta,
+        QgsRendererCategory(None, QgsMarkerSymbol.createSimple(
+            {"name": "circle", "color": "#999999", "size": "3"}), "Resto")]))
+    _guardar_qml(puntos, "categoria_oculta_con_resto_puntos.qml")
+    for capa in (poligonos, puntos):
+        ctx = QgsRenderContext()
+        rend = capa.renderer().clone()
+        rend.startRender(ctx, capa.fields())
+        print("   QGIS dibuja:", [rend.willRenderFeature(f, ctx)
+                                  for f in capa.getFeatures()])
+        rend.stopRender(ctx)
+
+
 def qml_reglas_avisos_por_regla():
     """Dos reglas: solo la de la estrella genera aviso (glifo). Ese aviso no
     debe aparecer en el .lyr de la otra regla."""
@@ -1221,6 +1256,7 @@ GENERADORES = {
     "puntos_hexagono_equilatero": qml_hexagono_equilatero,
     "categoria_oculta_no_soportada": qml_categoria_oculta_no_soportada,
     "reglas_avisos_por_regla": qml_reglas_avisos_por_regla,
+    "categoria_oculta_con_resto": qml_categoria_oculta_con_resto,
     "categoria_resto_nula": qml_categoria_resto_nula,
     "categorizado_multicampo": qml_categorizado_multicampo,
     "categorizado_multicampo_barras": qml_categorizado_multicampo_barras,

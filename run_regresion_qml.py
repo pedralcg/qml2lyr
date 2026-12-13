@@ -770,6 +770,47 @@ def caso_categoria_oculta(fallos):
                u"categorias del .lyr")
 
 
+def caso_categoria_oculta_con_resto(fallos):
+    """(R-03) Categoria oculta + «todos los demas»: QGIS no la dibuja
+    (`willRenderFeature`: [True, False] en los dos fixtures). Hasta la v0.5.1
+    no se emitia y ArcMap la pintaba con el simbolo por defecto. Ahora va
+    como clase con simbolo nulo: `SymbolByFeature` le da ESE simbolo (no el
+    del resto) y el volcado lo dice nulo."""
+    for qml, dato, color_a, gris in (
+            (u"categoria_oculta_con_resto.qml", SHP_POLIGONOS, u"#e41a1c",
+             u"#999999"),
+            (u"categoria_oculta_con_resto_puntos.qml", SHP_PUNTOS, u"#377eb8",
+             u"#999999")):
+        lyr = _salida(qml.replace(u".qml", u".lyr"))
+        rc, out, err = _lanzar([os.path.join(DIR_QML, qml), dato, lyr])
+        datos = _json_estricto(out, fallos)
+        if not datos or not datos.get("ok"):
+            fallos.append(u"%s: no convirtio: %r / %s" % (qml, datos, err[:300]))
+            continue
+        colores = _color_por_entidad(lyr)
+        _igual(fallos, colores[0], color_a, u"%s: la visible" % qml)
+        if colores[1] == gris:
+            fallos.append(u"%s: la oculta sale con el simbolo del resto" % qml)
+        clases = (lyr_dump.dump_lyr(lyr).get("renderer") or {}).get("clases", [])
+        oculta = [c for c in clases if c.get("valor") in (u"B", u"vertice")]
+        if len(oculta) != 1:
+            fallos.append(u"%s: sin clase para la oculta: %r" % (qml, clases))
+        else:
+            fallos.extend(u"%s: simbolo de la oculta: %r" % (qml, oculta[0]["simbolo"])
+                          for _ in [0] if not _simbolo_invisible(oculta[0]["simbolo"]))
+
+
+def _simbolo_invisible(volcado):
+    """¿El simbolo volcado por lyr_dump no pinta nada? Relleno: color nulo o
+    hueco, y contorno nulo. Marcador: color nulo y sin borde."""
+    relleno_nulo = (volcado.get("color") or {}).get("nulo") is True \
+        or volcado.get("estilo") == u"no"
+    contorno = volcado.get("contorno")
+    if isinstance(contorno, dict):  # relleno
+        return relleno_nulo and contorno.get("estilo") == u"no"
+    return relleno_nulo and not contorno  # marcador: True/False
+
+
 def caso_regla_desmarcada_simbolo_raro(fallos):
     """(10) Una regla DESMARCADA con un simbolo NO soportado no tumba la capa.
 
@@ -2022,6 +2063,7 @@ CASOS = [
     ("marcador_glifo", caso_marcador_glifo),
     ("hexagono_equilatero", caso_hexagono_equilatero),
     ("categoria_oculta", caso_categoria_oculta),
+    ("categoria_oculta_con_resto", caso_categoria_oculta_con_resto),
     ("regla_desmarcada_simbolo_raro", caso_regla_desmarcada_simbolo_raro),
     ("raster_cortes_aux_gdal", caso_raster_cortes_aux_gdal),
     ("etiquetas", caso_etiquetas),

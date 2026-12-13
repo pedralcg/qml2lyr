@@ -1049,6 +1049,54 @@ def _simbolos_visibles(contenedor, etiqueta):
                if e.get("render") != "false")
 
 
+def _simbolo_invisible(tipo):
+    """Simbolo que ArcMap no dibuja, del tipo de geometria del `<symbol>`."""
+    if tipo == "line":
+        return SimboloLinea(rgb=None, style="no")
+    if tipo == "marker":
+        # Tamanyo 0 lo rechaza ArcObjects (E_INVALIDARG); con color nulo y sin
+        # borde, 1 pt no pinta nada.
+        return SimboloMarcador(rgb=None, size_pt=1.0)
+    return _simbolo_nulo()
+
+
+def _categorias_ocultas(ocultas, rend_elem, hay_resto, avisos):
+    """Categorias desmarcadas (render="false") -> clases que no se dibujan.
+
+    Sin «todos los demas» basta con no emitirlas: ArcMap tampoco dibuja un
+    valor sin clase. CON el, ArcMap las mandaba al simbolo por defecto y las
+    pintaba, y QGIS no (medido 2026-12-09: `willRenderFeature` False en QGIS,
+    `SymbolByFeature` el del resto en ArcMap; R-03). Entonces van como clase
+    con simbolo nulo, igual que el raster paletado. Su simbolo no se parsea
+    (uno no soportado tumbaria la capa): basta su tipo, del `<symbol>`."""
+    if not ocultas:
+        return []
+    tipos = {}
+    symbols = rend_elem.find("symbols")
+    if symbols is not None:
+        tipos = dict((s.get("name"), s.get("type"))
+                     for s in symbols.findall("symbol"))
+    clases = []
+    for cat in ocultas:
+        label = cat.get("label") or u""
+        valores = [v.get("value") for v in cat.findall("val")] \
+            or [cat.get("value")]
+        nombre = label or u", ".join(v or u"" for v in valores)
+        es_resto = cat.get("type") == "NULL" or valores == [None] \
+            or valores == [u""]
+        if not hay_resto or es_resto:
+            avisos.append(u"categoria '%s' oculta en QGIS: no se emite (ArcMap "
+                          u"tampoco la dibuja)" % nombre)
+            continue
+        for valor in valores:
+            clases.append(ClaseValor(
+                valor=valor, label=label,
+                simbolo=_simbolo_invisible(tipos.get(cat.get("symbol")))))
+        avisos.append(u"categoria '%s' oculta en QGIS: se emite con simbolo "
+                      u"nulo para que no caiga en «todos los demas»" % nombre)
+    return clases
+
+
 def _renderer_categorizado(rend_elem, avisos):
     multi = _expresion_multicampo(rend_elem.get("attr"))
     if multi:
@@ -1071,10 +1119,10 @@ def _renderer_categorizado(rend_elem, avisos):
     simbolos = _simbolos_por_nombre(
         rend_elem, avisos, solo=_simbolos_visibles(cats, "category"))
 
+    ocultas = []
     for cat in cats.findall("category"):
         if cat.get("render") == "false":
-            avisos.append(u"categoria '%s' oculta en QGIS: no se emite"
-                          % (cat.get("label") or cat.get("value") or u""))
+            ocultas.append(cat)
             continue
         simbolo = simbolos[cat.get("symbol")]
         label = cat.get("label") or u""
@@ -1121,6 +1169,8 @@ def _renderer_categorizado(rend_elem, avisos):
 
     if not clases:
         raise SimbologiaNoSoportada(u"categorizado sin clases con valor")
+    clases.extend(_categorias_ocultas(ocultas, rend_elem,
+                                      default_simbolo is not None, avisos))
     if multi:
         _anadir_variantes_nulas(clases, separador, nulo_vacio, avisos)
     return RendererValoresUnicos(campos=campos, clases=clases,
