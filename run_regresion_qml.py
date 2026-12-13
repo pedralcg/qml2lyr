@@ -1421,6 +1421,32 @@ def caso_batch_sintetico(fallos):
     _volcado(u"Zonas GPKG")
 
 
+QGZ_MAYUSCULAS = os.path.join(RAIZ, "tests", "fixtures", "nombres_mayusculas.qgz")
+
+
+def caso_nombres_mayusculas(fallos):
+    """(R-06) «Rios» y «RIOS» en el mismo proyecto: dos .lyr DISTINTOS.
+    Windows no distingue mayusculas; hasta la v0.5.1 `_nombre_unico` si, y
+    el segundo .lyr pisaba al primero con los dos `ok=True`."""
+    import shutil
+    salida = os.path.join(DIR_OUT, "mayusculas")
+    if os.path.isdir(salida):
+        shutil.rmtree(salida)
+    rc, out, err = _lanzar([u"--batch", QGZ_MAYUSCULAS, salida])
+    datos = _json_estricto(out, fallos)
+    if datos is None:
+        return
+    capas = datos.get("capas") or []
+    _igual(fallos, [c.get("ok") for c in capas], [True, True], u"ok de las capas")
+    rutas = [c.get("salida") or u"" for c in capas]
+    _igual(fallos, len(set(r.lower() for r in rutas)), 2,
+           u"ficheros distintos sin mirar mayusculas (%r)" % rutas)
+    _igual(fallos, len(os.listdir(salida)), 2, u".lyr en la carpeta")
+    estilos = sorted((lyr_dump.dump_lyr(r).get("renderer") or {}).get(
+        "simbolo", {}).get("estilo") for r in rutas if os.path.exists(r))
+    _igual(fallos, estilos, [u"dash", u"solid"], u"cada .lyr con su simbolo")
+
+
 # Batch con rutas absolutas a una unidad que no existe (`Q:`); QGIS lo escribio
 # con esa unidad montada por `subst` (tests/generar_fixtures_qgis.py).
 QGZ_REMAP = os.path.join(RAIZ, "tests", "fixtures", "batch_remap.qgz")
@@ -1945,6 +1971,7 @@ CASOS = [
     ("categorizado_multicampo", caso_categorizado_multicampo),
     ("batch_sintetico", caso_batch_sintetico),
     ("batch_remap", caso_batch_remap),
+    ("nombres_mayusculas", caso_nombres_mayusculas),
     ("batch_wms", caso_batch_wms),
     ("xyz_que_es_wmts", caso_xyz_que_es_wmts),
     ("modo_mxd", caso_modo_mxd),

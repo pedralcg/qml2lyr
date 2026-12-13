@@ -786,6 +786,29 @@ def qgz_batch_sintetico():
     print("escrito", salida)
 
 
+def qgz_nombres_mayusculas():
+    """Dos capas que solo difieren en MAYUSCULAS («Rios» y «RIOS»), con
+    simbolos distintos. Windows no distingue mayusculas en los nombres de
+    fichero: hasta la v0.5.1 el batch daba dos `ok=True` y UN solo .lyr (el
+    segundo pisaba al primero), y en --mxd las dos capas apuntaban a el."""
+    proyecto = QgsProject.instance()
+    proyecto.clear()
+    rios = _vectorial("lineas.shp", "Rios")
+    rios.renderer().setSymbol(_linea("#0000ff"))
+    rios_mayus = _vectorial("lineas.shp", "RIOS")
+    rios_mayus.renderer().setSymbol(_linea("#ff0000", "dash"))
+    for capa in (rios, rios_mayus):
+        proyecto.addMapLayer(capa)
+    salida = os.path.join(DIR_FIX, "nombres_mayusculas.qgz")
+    proyecto.writeEntryBool("Paths", "/Absolute", False)
+    metadatos = proyecto.metadata()
+    metadatos.setAuthor("qml2lyr tests")
+    proyecto.setMetadata(metadatos)
+    if not proyecto.write(salida):
+        sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+    print("escrito", salida)
+
+
 #: Unidad que el fixture de --remap tiene escrita y que NO debe existir al
 #: correr la regresion (el caso de uso: un proyecto con rutas `Z:` convertido
 #: donde esa unidad no esta montada). La regresion la importa de aqui.
@@ -1165,6 +1188,7 @@ GENERADORES = {
     "etiquetas_no_traducible": qml_etiquetas_no_traducible,
     "batch_sintetico": qgz_batch_sintetico,
     "batch_remap": qgz_batch_remap,
+    "nombres_mayusculas": qgz_nombres_mayusculas,
     "batch_wms": qgz_batch_wms,
     "proyecto_mxd": qgz_proyecto_mxd,
     "mxd_wms": qgz_mxd_wms,

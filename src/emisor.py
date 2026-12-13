@@ -1105,14 +1105,24 @@ def _nombre_unico(etiqueta, usados):
     dos colisiones que detecto el verificador: dos nombres que sanean igual (p.ej.
     labels que solo difieren en puntuacion) Y un nombre base que coincide con un
     sufijo autogenerado (['foo','foo','foo_1']). Sin esto, .lyr se pisaban en
-    silencio con ok=True mentiroso."""
+    silencio con ok=True mentiroso.
+
+    `usados` guarda las etiquetas en MINUSCULAS (`_clave_fichero`): Windows no
+    distingue mayusculas, y «Rios»/«RIOS» daban dos `ok=True` y un solo fichero
+    (en `--mxd`, dos capas del TOC sobre el mismo `.lyr`). Medido 2026-12-09.
+    Las tildes ya las iguala `_nombre_fichero`, que las translitera."""
     candidato = etiqueta
     n = 1
-    while candidato in usados:
+    while _clave_fichero(candidato) in usados:
         candidato = u"%s_%d" % (etiqueta, n)
         n += 1
-    usados.add(candidato)
+    usados.add(_clave_fichero(candidato))
     return candidato
+
+
+def _clave_fichero(etiqueta):
+    """Como compara Windows dos nombres de fichero: sin mayusculas."""
+    return etiqueta.lower()
 
 
 def _resolver_datasource(ruta, dir_proyecto):
@@ -1289,7 +1299,7 @@ def _resultados_maplayer(ml, dir_proyecto, dir_salida, dir_tmp, remap,
         ruta_dato = _resolver_datasource(capa.datasource, dir_proyecto)
         ruta_lectura, regla = parser_qgis.remapear(ruta_dato, remap)
         if not ruta_lectura or not _existe_dataset(ruta_lectura):
-            usados.discard(etiqueta)
+            usados.discard(_clave_fichero(etiqueta))
             donde = capa.datasource
             if regla:
                 donde = u"%s (leido como %s por --remap)" % (
@@ -1641,7 +1651,8 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
     agrupada_por_id, absorbidas = {}, {}
     if agrupar_wms:
         resultado["agrupadas"] = []
-        usados = set(os.path.splitext(f)[0] for f in os.listdir(dir_lyr)) \
+        usados = set(_clave_fichero(os.path.splitext(_u(f))[0])
+                     for f in os.listdir(dir_lyr)) \
             if os.path.isdir(dir_lyr) else set()
         for conjunto in _plan_agrupar_wms(_arbol_qgs(raiz), maplayers, por_id,
                                           agrupar_wms):
