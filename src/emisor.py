@@ -548,7 +548,8 @@ def _renderer(renderer_modelo):
         u"renderer %s sin emisor" % type(renderer_modelo).__name__)
 
 
-def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None):
+def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None,
+                     rango=None):
     """Renderer raster del modelo -> IRasterRenderer ya enganchado al raster.
 
     `minimo`: minimo del raster, para el Break[0] del clasificado."""
@@ -609,7 +610,8 @@ def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None):
         return rr
 
     if isinstance(renderer_modelo, RendererRasterEstirado):
-        return _renderer_estirado(renderer_modelo, raster)
+        return _renderer_estirado(renderer_modelo, raster, rango,
+                                  avisos if avisos is not None else [])
 
     if isinstance(renderer_modelo, RendererRasterRGB):
         return _renderer_rgb(renderer_modelo, raster,
@@ -701,66 +703,71 @@ def _renderer_rgb(renderer_modelo, raster, avisos):
     return rr
 
 
-#: Subtramos por tramo de la rampa: ver `_rampa_multiparte`.
-_SUBTRAMOS_RAMPA = 32
-
-
-def _subdividir_paradas(paradas, n):
-    """Parte cada tramo entre paradas en `n` subtramos con los extremos
-    interpolados LINEALMENTE EN RGB, que es como interpola QGIS."""
-    from modelo import ParadaColor
-    fuera = [paradas[0]]
+def _color_qgis(paradas, valor):
+    """Color que da QGIS a `valor` con una rampa INTERPOLATED: lineal EN RGB
+    entre paradas y, por fuera, el color de la parada del extremo
+    (`QgsColorRampShader::shade` sin `clip`; medido por render, R-08)."""
+    if valor <= paradas[0].valor:
+        return paradas[0].rgb
+    if valor >= paradas[-1].valor:
+        return paradas[-1].rgb
     for a, b in zip(paradas, paradas[1:]):
-        for k in range(1, n + 1):
-            t = float(k) / n
-            fuera.append(ParadaColor(
-                a.valor + (b.valor - a.valor) * t,
-                tuple(int(round(ca + (cb - ca) * t))
-                      for ca, cb in zip(a.rgb, b.rgb))))
-    return fuera
+        if a.valor <= valor <= b.valor:
+            t = (valor - a.valor) / float(b.valor - a.valor) \
+                if b.valor > a.valor else 1.0
+            return tuple(int(round(ca + (cb - ca) * t))
+                         for ca, cb in zip(a.rgb, b.rgb))
+    return paradas[-1].rgb
 
 
-def _rampa_multiparte(paradas, minimo, maximo, resolucion=4096):
-    """Paradas de color de QGIS -> IColorRamp multiparte para el estirado.
+def _rampa_multiparte(paradas, minimo, maximo, partes=None):
+    """Paradas de QGIS -> IColorRamp multiparte que ArcMap estira entera
+    sobre [minimo, maximo] (el min/max del raster).
 
-    QGIS interpola el color LINEALMENTE EN RGB, y ArcObjects no tiene ese
-    algoritmo: solo HSV, CIELab y LabLCh. Hasta la v0.5.0 se pedia un
-    `esriLinearAlgorithm` que no existe y `getattr(..., 2)` caia en silencio
-    en LabLCh: un gris 128 de QGIS salia 99 en ArcMap (medido por render el
-    2026-11-27, renderer singlebandgray). Ahora cada tramo se parte en
-    `_SUBTRAMOS_RAMPA` subtramos con los extremos interpolados en RGB; dentro
-    de un subtramo tan corto el algoritmo de ArcObjects (HSV) ya no se
-    separa de la recta en mas de un nivel.
+    La rampa son `partes` tramos IGUALES en valor, cada uno del color que da
+    QGIS en un extremo (`_color_qgis`: RGB lineal y, fuera de las paradas,
+    el color del extremo) al del otro. Medido por render el 2026-12-13:
+    **`MultiPartColorRamp` reparte el rango en partes iguales por subrampa e
+    ignora el `Size` de cada una.** Hasta la v0.5.1 cada tramo entre paradas
+    llevaba 32 subrampas, asi que todos los tramos ocupaban lo mismo
+    cualquiera que fuera su ancho (paradas 20/50/80 sobre 0-100 caian en
+    25/50/75; un tramo 0-10 de 0-1000 ocupaba la mitad de la rampa), y la
+    rampa se ponia sobre la clasificacion de QGIS y no sobre el raster (R-08,
+    R-09). Con `_NIVELES_ESTIRADO` partes, una por nivel del estirado.
 
-    Cada subtramo lleva tantos colores como su fraccion del rango total (asi
-    los tramos desiguales reparten bien). El estirado luego muestrea esta
-    rampa sobre [minimo, maximo].
-    """
+    Cada parte es tan corta que el algoritmo de ArcObjects (HSV: no tiene el
+    RGB lineal de QGIS, y `esriLinearAlgorithm` no existe) no se separa de la
+    recta: hasta la v0.5.0 se caia en LabLCh y un gris 128 salia 99."""
     D, _ = _mods()
-    algoritmo = D.esriHSVAlgorithm
-    paradas = _subdividir_paradas(paradas, _SUBTRAMOS_RAMPA)
+    partes = partes or _NIVELES_ESTIRADO
+    valores = [minimo + (maximo - minimo) * k / float(partes)
+               for k in range(partes + 1)]
+    colores = [_color_qgis(paradas, v) for v in valores]
     multi = _nobj(D.MultiPartColorRamp, D.IMultiPartColorRamp)
-    ancho_total = float(maximo - minimo)
     total = 0
-    for anterior, siguiente in zip(paradas, paradas[1:]):
+    for desde, hasta in zip(colores, colores[1:]):
         seg = _nobj(D.AlgorithmicColorRamp, D.IAlgorithmicColorRamp)
-        seg.Algorithm = algoritmo
-        seg.FromColor = _color(anterior.rgb)
-        seg.ToColor = _color(siguiente.rgb)
-        frac = (siguiente.valor - anterior.valor) / ancho_total if ancho_total else 0
-        seg.Size = max(2, int(round(resolucion * frac)))
+        seg.Algorithm = D.esriHSVAlgorithm
+        seg.FromColor = _color(desde)
+        seg.ToColor = _color(hasta)
+        seg.Size = 4
         if seg.CreateRamp() is False:
             raise SimbologiaNoSoportada(u"no se pudo crear el tramo de rampa")
         total += seg.Size
         multi.AddRamp(_qi_exig(seg, D.IColorRamp))
     # GOTCHA: hay que fijar el Size total del multiparte ANTES de su CreateRamp;
     # si no, queda en Size 0, CreateRamp lanza E_FAIL y el estirado renderiza
-    # gris. Con Size fijado, el multiparte reparte los colores por sus tramos y
-    # reproduce las paradas de QGIS. (Verificado 2026-07-16 muestreando Color[i].)
+    # gris. (Verificado 2026-07-16 muestreando Color[i].)
     multi.Size = total
     if multi.CreateRamp() is False:
         raise SimbologiaNoSoportada(u"no se pudo crear la rampa multiparte")
     return _qi_exig(multi, D.IColorRamp)
+
+
+#: Niveles en que el estirado de ArcMap reparte el rango del raster: un tramo
+#: de la rampa que ocupe menos de `_NIVELES_MINIMOS` sale escalonado.
+_NIVELES_ESTIRADO = 256
+_NIVELES_MINIMOS = 3
 
 
 def _prop_raster(arcpy, ruta_dato, propiedad):
@@ -777,28 +784,39 @@ def _prop_raster(arcpy, ruta_dato, propiedad):
         return None
 
 
-def _renderer_estirado(renderer_modelo, raster):
+def _renderer_estirado(renderer_modelo, raster, rango=None, avisos=None):
     """RendererRasterEstirado -> IRasterStretchColorRampRenderer.
 
-    El estirado usa el min/max del DATASET (StretchType MinimumMaximum). Cuando
-    coincide con el rango de la clasificacion QGIS (lo normal: el raster se creo
-    con ese rango) el reparto de color es identico. Cuando difieren, ArcMap
-    estira sobre el rango del dataset; emitir() lo detecta y lo AVISA (aqui no se
-    puede: esta funcion no ve la lista de avisos). Forzar el rango QGIS exigiria
-    una RasterStatistics custom que este build de ArcObjects no expone limpiamente.
-    """
+    ArcMap estira la rampa sobre el min/max del DATASET (`rango`, StretchType
+    MinimumMaximum) en `_NIVELES_ESTIRADO` niveles; la rampa se construye
+    sobre ese rango con el color de QGIS en cada valor. Sin `rango` (no se
+    pudo leer), sobre la clasificacion de QGIS, y emitir() ya lo ha avisado.
+    Un tramo con degradado que ocupe menos de `_NIVELES_MINIMOS` niveles no
+    se puede reproducir: se avisa (R-09)."""
     _, CA = _mods()
-    D, _ = _mods()
     m = renderer_modelo
+    minimo, maximo = rango if rango is not None else (m.minimo, m.maximo)
+    if maximo <= minimo:
+        maximo = minimo + 1.0  # raster constante: cualquier ancho vale
+    if avisos is not None:
+        for a, b in zip(m.paradas, m.paradas[1:]):
+            lo, hi = max(a.valor, minimo), min(b.valor, maximo)
+            niveles = _NIVELES_ESTIRADO * (hi - lo) / (maximo - minimo)
+            if hi > lo and a.rgb != b.rgb and niveles < _NIVELES_MINIMOS:
+                avisos.append(
+                    u"el tramo %g-%g de la rampa ocupa %.1f de los %d niveles "
+                    u"en que ArcMap reparte el raster (%g-%g): su degradado "
+                    u"sale escalonado" % (a.valor, b.valor, niveles,
+                                          _NIVELES_ESTIRADO, minimo, maximo))
     rsr = _nobj(CA.RasterStretchColorRampRenderer,
                 CA.IRasterStretchColorRampRenderer)
     rr = _qi_exig(rsr, CA.IRasterRenderer)
     rr.Raster = raster
     rr.Update()
     rsr.BandIndex = 0
-    rsr.ColorRamp = _rampa_multiparte(m.paradas, m.minimo, m.maximo)
-    rsr.LabelLow = u"%g" % m.minimo
-    rsr.LabelHigh = u"%g" % m.maximo
+    rsr.ColorRamp = _rampa_multiparte(m.paradas, minimo, maximo)
+    rsr.LabelLow = u"%g" % minimo
+    rsr.LabelHigh = u"%g" % maximo
     est = _qi_exig(rsr, CA.IRasterStretch)
     est.StretchType = CA.esriRasterStretch_MinimumMaximum
     rr.Update()
@@ -1075,24 +1093,24 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
             except Exception:
                 arcpy.CalculateStatistics_management(ruta_dato)
 
+    rango = None
     if isinstance(capa_estilo.renderer, RendererRasterEstirado):
-        # El estirado usa el min/max del DATASET (StretchType MinimumMaximum).
-        # Si difiere del rango de la clasificacion QGIS, ArcMap reparte el color
-        # sobre otro rango -> los colores no coinciden con QGIS y la leyenda
-        # (LabelLow/High, que si llevan el rango QGIS) mentiria. NO se degrada en
-        # silencio: se avisa. (Forzar el rango QGIS exigiria una RasterStatistics
-        # custom que este build de ArcObjects no expone limpiamente.)
-        m = capa_estilo.renderer
+        # ArcMap estira la rampa sobre el min/max del DATASET (StretchType
+        # MinimumMaximum), no sobre la clasificacion de QGIS: la rampa se
+        # construye sobre ese rango con el color que QGIS da a cada valor
+        # (`_rampa_multiparte`). Hasta la v0.5.1 se construia sobre la
+        # clasificacion y, si no coincidia, solo se avisaba (R-08).
         d_min = _prop_raster(arcpy, ruta_banda, "MINIMUM")
         d_max = _prop_raster(arcpy, ruta_banda, "MAXIMUM")
-        if d_min is not None and d_max is not None:
-            tol = 1e-6 * max(1.0, abs(m.minimo), abs(m.maximo))
-            if abs(d_min - m.minimo) > tol or abs(d_max - m.maximo) > tol:
-                capa_estilo.avisos.append(
-                    u"el rango de la clasificacion QGIS (%g..%g) no coincide con "
-                    u"el del raster (%g..%g): ArcMap estira el color sobre el "
-                    u"rango del raster, asi que los colores diferiran de QGIS"
-                    % (m.minimo, m.maximo, d_min, d_max))
+        if d_min is None or d_max is None:
+            m = capa_estilo.renderer
+            capa_estilo.avisos.append(
+                u"no se pudo leer el minimo y el maximo del raster: la rampa "
+                u"se reparte sobre la clasificacion de QGIS (%g..%g) y, si el "
+                u"raster tiene otro rango, los colores diferiran"
+                % (m.minimo, m.maximo))
+        else:
+            rango = (d_min, d_max)
 
     if not os.path.isdir(dir_tmp):
         os.makedirs(dir_tmp)
@@ -1135,7 +1153,8 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         with _paso(u"renderer %s del raster"
                    % type(capa_estilo.renderer).__name__):
             rl.Renderer = _renderer_raster(capa_estilo.renderer, rl.Raster,
-                                           minimo, capa_estilo.avisos)
+                                           minimo, capa_estilo.avisos,
+                                           rango)
     else:
         rend = capa_estilo.renderer
         if isinstance(rend, RendererValoresUnicos):

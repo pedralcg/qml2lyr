@@ -46,6 +46,14 @@ FILAS_NULOS = [(u"1", u"Forestal MUP"), (u"1", u""), (u"1", None),
 GDB_NULOS = os.path.join(DIR_DATOS, "nulos.gdb")
 FC_NULOS = os.path.join(GDB_NULOS, "cuadros")
 SHP_NULOS = os.path.join(DIR_DATOS, "cuadros_nulos.shp")
+# Estirados (R-08, R-09): 3x3 flotantes. RASTER_ESTIRADO va de 0 a 100 (las
+# paradas del fixture, de 20 a 80, no lo cubren); RASTER_ESTIRADO_DESIGUAL de
+# 0 a 1000 con paradas en 0, 10 y 1000 (un tramo fino y uno ancho).
+RASTER_ESTIRADO = os.path.join(DIR_DATOS, "estirado.tif")
+RASTER_ESTIRADO_DESIGUAL = os.path.join(DIR_DATOS, "estirado_desigual.tif")
+VALORES_ESTIRADO = [[0.0, 10.0, 20.0], [35.0, 50.0, 65.0], [80.0, 90.0, 100.0]]
+VALORES_ESTIRADO_DESIGUAL = [[0.0, 2.0, 5.0], [8.0, 10.0, 100.0],
+                             [500.0, 900.0, 1000.0]]
 # Campos numericos con decimales (R-01): Double y Float, en GDB y shapefile.
 # 0.1 + 0.2 es 0.30000000000000004 en Double y ArcMap lo compone como «0,3»;
 # 0.00001 lo compone «0,00001» (sin exponente) y 2/3 con 15 cifras.
@@ -134,6 +142,16 @@ def _preparar_datos():
         for sidecar in (RASTER_CORTES + ".aux.xml", RASTER_CORTES + ".xml"):
             if os.path.exists(sidecar):
                 os.remove(sidecar)
+
+    for ruta, valores in ((RASTER_ESTIRADO, VALORES_ESTIRADO),
+                          (RASTER_ESTIRADO_DESIGUAL, VALORES_ESTIRADO_DESIGUAL)):
+        if not arcpy.Exists(ruta):
+            import numpy
+            arcpy.NumPyArrayToRaster(
+                numpy.array(valores, dtype="float32"),
+                arcpy.Point(600000, 4200000), 10, 10).save(ruta)
+            arcpy.DefineProjection_management(ruta, sr)
+            arcpy.CalculateStatistics_management(ruta)
 
     # Rasters de 3 bandas con los mismos valores: rgb.tif en 8 bits (como las
     # ortos) y rgb16.tif en 16 bits sin signo. ArcMap estira distinto segun el
@@ -1375,6 +1393,54 @@ def caso_raster_banda2(fallos):
                                   % (nombre, fila, col, e, obtenido[fila][col]))
 
 
+# Color que QGIS 3.44.15 da a cada celda con cada fixture de estirado (bloque
+# ARGB del renderer), por filas. None = celda que 256 niveles no reproducen:
+# cae en el tramo 0-10 de 0-1000, que ocupa 2,6 niveles (el 10, amarillo puro
+# en QGIS, cae en el nivel 2,55 y sale (199, 199, 56)); se exige el aviso.
+COLORES_QGIS_ESTIRADOS = {
+    u"raster_estirado_paradas_dentro": (RASTER_ESTIRADO, [
+        [u"#0000ff", u"#0000ff", u"#0000ff"],
+        [u"#007f80", u"#00ff00", u"#7f8000"],
+        [u"#ff0000", u"#ff0000", u"#ff0000"]]),
+    u"raster_estirado_desigual": (RASTER_ESTIRADO_DESIGUAL, [
+        [u"#0000ff", None, None],
+        [None, None, u"#ffe800"],
+        [u"#ff8100", u"#ff1a00", u"#ff0000"]]),
+}
+
+
+def caso_raster_estirados(fallos):
+    """(R-08, R-09) Estirado con las paradas dentro del rango del raster y con
+    tramos muy desiguales. Medido por render, celda a celda, contra QGIS: por
+    fuera de las paradas QGIS pinta el color del extremo, y hasta la v0.5.1
+    ArcMap estiraba las paradas sobre todo el rango (colores corridos) y el
+    `max(2, ...)` por subtramo ensanchaba los tramos finos. Lo que 256
+    niveles no pueden dar (el tramo 0-10 de 0-1000) se avisa."""
+    for nombre, (raster, esperado) in sorted(COLORES_QGIS_ESTIRADOS.items()):
+        lyr = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                raster, lyr])
+        capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+        if not capa.get("ok"):
+            fallos.append(u"%s: no convirtio: %r" % (nombre, capa))
+            continue
+        obtenido = _colores_celdas_arcmap(lyr, _salida(nombre + u".png"))
+        hay_escalon = any(c is None for fila in esperado for c in fila)
+        avisa = any(u"niveles" in a for a in capa.get("avisos", []))
+        if hay_escalon != avisa:
+            fallos.append(u"%s: aviso de tramo escalonado %s esperado: %r"
+                          % (nombre, u"" if hay_escalon else u"NO",
+                             capa.get("avisos")))
+        for fila in range(3):
+            for col in range(3):
+                if esperado[fila][col] is None:
+                    continue
+                e = _hex_rgb(esperado[fila][col])
+                if max(abs(a - b) for a, b in zip(obtenido[fila][col], e)) > 8:
+                    fallos.append(u"%s celda (%d, %d): QGIS %r, ArcMap %r"
+                                  % (nombre, fila, col, e, obtenido[fila][col]))
+
+
 def caso_raster_rgb(fallos):
     """(19) RGB (multibandcolor): bandas (tambien cambiadas), sin realce o
     estirado entre minimo y maximo por banda, en 8 y en 16 bits (ArcMap
@@ -2223,6 +2289,7 @@ CASOS = [
     ("raster_cortes_aux_gdal", caso_raster_cortes_aux_gdal),
     ("raster_cortes_bajo_minimo", caso_raster_cortes_bajo_minimo),
     ("raster_banda2", caso_raster_banda2),
+    ("raster_estirados", caso_raster_estirados),
     ("etiquetas", caso_etiquetas),
     ("etiquetas_degradan", caso_etiquetas_degradan),
     ("lyr_dump_lineas", caso_lyr_dump_lineas),

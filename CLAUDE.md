@@ -287,16 +287,23 @@ es un WMTS contra la URL base.
 - **Estirado INTERPOLATED**: `IMultiPartColorRamp` exige fijar su `Size` total
   ANTES de `CreateRamp()`; si no, el estirado renderiza gris. Leer color por
   `IColor.RGB` (BGR empaquetado): el QI a `IRgbColor` aquí es poco fiable.
-- **Estirado, rango**: usa el min/max del DATASET, no el de la clasificación QGIS.
-  `emitir()` compara ambos y AVISA si difieren.
-- **Estirado, color entre paradas** (medido por render, 2026-11-27): QGIS
-  interpola en RGB y ArcObjects NO tiene ese algoritmo (`esriColorRampAlgorithm`
-  = HSV 0, CIELab 1, LabLCh 2; **`esriLinearAlgorithm` no existe**). Hasta la
-  v0.5.0 un `getattr(D, "esriLinearAlgorithm", 2)` caía en silencio en LabLCh y
-  un gris 128 salía 99. `_rampa_multiparte` parte cada tramo en
-  `_SUBTRAMOS_RAMPA` (32) con los extremos en RGB y algoritmo HSV explícito.
-  Residuo: ±4 niveles, el muestreo de ArcMap (no baja con más subtramos, y con
-  128 el blanco puro sale 252).
+- **Estirado, rango**: ArcMap estira la rampa ENTERA sobre el min/max del
+  DATASET (de la banda que pinta) en 256 niveles. QGIS colorea por los valores
+  absolutos de las paradas y, por fuera, con el color de la parada del extremo
+  (`shade` sin `clip`). La rampa se construye sobre el rango del raster con el
+  color de QGIS en cada valor (`emisor._color_qgis`): así se reproduce aunque
+  la clasificación no coincida con el raster (hasta la v0.5.1 solo se avisaba,
+  y los colores salían corridos: R-08).
+- **Estirado, `MultiPartColorRamp`** (medido por render, 2026-12-13): **reparte
+  el rango en partes IGUALES por subrampa e ignora el `Size` de cada una.** La
+  rampa son 256 partes iguales en valor (`_rampa_multiparte`). Hasta la v0.5.1
+  cada tramo entre paradas llevaba 32 subrampas: todos los tramos ocupaban lo
+  mismo fuera cual fuera su ancho (paradas 20/50/80 sobre 0-100 caían en
+  25/50/75; un tramo 0-10 de 0-1000, en la mitad de la rampa: R-09).
+  Un tramo con degradado que ocupe menos de 3 de los 256 niveles no se puede
+  reproducir: se avisa. El color, de QGIS en RGB lineal y por parte en HSV
+  (ArcObjects no tiene RGB lineal; `esriLinearAlgorithm` no existe y hasta la
+  v0.5.0 caía en LabLCh: un gris 128 salía 99). Residuo: ±4 niveles.
 - **ELSE de un rule-based** = «ningún filtro es CIERTO» (en QGIS un filtro
   desconocido por un nulo cuenta como no cierto). En SQL es `f IS NOT TRUE`,
   que ArcGIS no tiene: `parser_qgis._arbol_filtro` parte el filtro en átomos

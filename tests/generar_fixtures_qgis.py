@@ -529,6 +529,47 @@ def qml_raster_banda2():
             for col in range(3)] for f in range(3)])
 
 
+def qml_raster_estirados():
+    """Pseudocolor INTERPOLATED en los dos casos de la revision (R-08, R-09):
+
+    - `raster_estirado_paradas_dentro`: paradas 20 azul, 50 verde, 80 rojo
+      con la clasificacion en 0..100 y el raster de 0 a 100. Fuera de las
+      paradas QGIS pinta el color del extremo; ArcMap estiraba la rampa
+      20..80 sobre 0..100 y corria los colores.
+    - `raster_estirado_desigual`: paradas 0 azul, 10 amarillo, 1000 rojo
+      sobre un raster de 0 a 1000. El `max(2, ...)` por subtramo ensanchaba
+      el tramo fino.
+
+    Imprime el color que QGIS da a cada celda (bloque ARGB del renderer), por
+    filas: es la tabla esperada (la revision lo habia deducido, no medido)."""
+    from qgis.core import (QgsColorRampShader, QgsRasterShader,
+                           QgsSingleBandPseudoColorRenderer)
+    for nombre, raster, cmin, cmax, items in (
+            ("raster_estirado_paradas_dentro", "estirado.tif", 0, 100,
+             [(20, "#0000ff"), (50, "#00ff00"), (80, "#ff0000")]),
+            ("raster_estirado_desigual", "estirado_desigual.tif", 0, 1000,
+             [(0, "#0000ff"), (10, "#ffff00"), (1000, "#ff0000")])):
+        capa = QgsRasterLayer(os.path.join(DIR_DATOS, raster), nombre)
+        if not capa.isValid():
+            sys.exit("%s no valido (corre antes run_regresion_qml.py)" % raster)
+        rampa = QgsColorRampShader(cmin, cmax, None,
+                                   QgsColorRampShader.Interpolated)
+        rampa.setColorRampItemList([
+            QgsColorRampShader.ColorRampItem(v, QColor(c), str(v))
+            for v, c in items])
+        sombreado = QgsRasterShader()
+        sombreado.setRasterShaderFunction(rampa)
+        r = QgsSingleBandPseudoColorRenderer(capa.dataProvider(), 1, sombreado)
+        r.setClassificationMin(cmin)
+        r.setClassificationMax(cmax)
+        capa.setRenderer(r)
+        _guardar_qml(capa, nombre + ".qml")
+        bloque = capa.renderer().block(1, capa.extent(), 3, 3)
+        print("   QGIS %s:" % nombre, [[
+            QColor.fromRgba(bloque.color(f, col)).name()
+            for col in range(3)] for f in range(3)])
+
+
 def _etiquetar(capa, campo, es_expresion, tamano, unidad, color, negrita=False,
                cursiva=False, halo=None, escalas=None):
     from qgis.core import (Qgis, QgsPalLayerSettings, QgsTextBufferSettings,
@@ -1424,6 +1465,7 @@ GENERADORES = {
     "raster_cortes": qml_raster_cortes,
     "raster_cortes_bajo_minimo": qml_raster_cortes_bajo_minimo,
     "raster_banda2": qml_raster_banda2,
+    "raster_estirados": qml_raster_estirados,
     "raster_rgb": qml_raster_rgb,
     "etiquetas_simples": qml_etiquetas_simples,
     "etiquetas_expresion": qml_etiquetas_expresion,
