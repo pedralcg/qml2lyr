@@ -586,7 +586,7 @@ def caso_regla_desmarcada(fallos):
     volcado = lyr_dump.dump_lyr(lyr_resto)
     # El ELSE solo puede negar los filtros de las reglas que SI se dibujan.
     _igual(fallos, volcado.get("defquery"),
-           u'NOT (("TIPO" = \'rio\')) OR "TIPO" IS NULL',
+           u'NOT ("TIPO" = \'rio\') OR "TIPO" IS NULL',
            u"def-query del ELSE")
     avisos = u" | ".join(a for c in capas for a in c.get("avisos", []))
     for trozo in (u"desmarcada", u"scalemindenom"):
@@ -961,6 +961,41 @@ def caso_else_dos_campos(fallos):
     _igual(fallos, por_regla, {u"G uno": [1, 2, 3], u"Rural": [4],
                                u"Resto": [5, 6]},
            u"entidades que dibuja cada .lyr (QGIS: 1-3, 4, 5-6)")
+
+
+# Regla que QGIS 3.44.15 da a cada entidad de nulos.gdb (legendKeysForFeature,
+# ver generar_fixtures_qgis.qml_reglas_else_nulos).
+ELSE_NULOS_QGIS = {
+    u"reglas_else_nulo_en_regla": {u"Regla 1": [4, 5], u"Resto": [1, 2, 3, 6]},
+    u"reglas_else_sin_comillas": {u"Regla 1": [1, 2, 3], u"Resto": [4, 5, 6]},
+    u"reglas_else_or_dos_campos": {u"Regla 1": [4, 6], u"Resto": [1, 2, 3, 5]},
+}
+
+
+def caso_else_nulos(fallos):
+    """(R-04, R-05) ELSE con nulos en la GDB: una regla ya cierta con el nulo
+    (`"G" IS NULL OR ...`), un OR entre dos campos y un campo sin comillas
+    (`G = '1'`). Que entidades dibuja cada .lyr (su def-query aplicada) tiene
+    que ser lo de QGIS: cada entidad en UN solo .lyr. Con el ELSE de la
+    v0.5.1: 4 y 5 en dos .lyr, 4 en dos .lyr, y 4-5 en ninguno."""
+    import arcpy
+    for nombre, esperado in sorted(ELSE_NULOS_QGIS.items()):
+        base = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                FC_NULOS, base])
+        datos = _json_estricto(out, fallos) or {}
+        capas = datos.get("capas") or []
+        if not capas or not all(c.get("ok") for c in capas):
+            fallos.append(u"%s: no convirtio: %r / %s" % (nombre, datos, err[:300]))
+            continue
+        por_regla = {}
+        for c in capas:
+            capa = arcpy.mapping.Layer(c["salida"])
+            por_regla[c["nombre"]] = sorted(
+                f[0] for f in arcpy.da.SearchCursor(capa, ["OID@"]))
+            del capa
+        _igual(fallos, por_regla, esperado,
+               u"%s: entidades que dibuja cada .lyr" % nombre)
 
 
 def caso_multicapa_linea_marcador(fallos):
@@ -2192,6 +2227,7 @@ CASOS = [
     ("etiquetas_degradan", caso_etiquetas_degradan),
     ("lyr_dump_lineas", caso_lyr_dump_lineas),
     ("else_dos_campos", caso_else_dos_campos),
+    ("else_nulos", caso_else_nulos),
     ("alfa_cero", caso_alfa_cero),
     ("multicapa_linea_marcador", caso_multicapa_linea_marcador),
     ("raster_rgb", caso_raster_rgb),

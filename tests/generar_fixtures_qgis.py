@@ -713,6 +713,48 @@ def qml_categorizado_decimales():
             rend.stopRender(ctx)
 
 
+#: Reglas + ELSE sobre la GDB con nulos (R-04 y R-05): nombre -> filtros.
+#: Hasta la v0.5.1 el ELSE llevaba el IS NULL de los campos entre comillas:
+#: con una regla ya cierta con el nulo (o un OR entre dos campos) la entidad
+#: salia en su regla Y en el ELSE, y con un campo sin comillas los nulos no
+#: salian en ningun .lyr.
+REGLAS_ELSE_NULOS = {
+    "reglas_else_nulo_en_regla": ["\"G\" IS NULL OR \"G\" = ''"],
+    "reglas_else_sin_comillas": ["G = '1'"],
+    "reglas_else_or_dos_campos": ["\"G\" = '9' OR \"R\" = 'Rural'"],
+}
+
+
+def qml_reglas_else_nulos():
+    """Un fixture por defecto de REGLAS_ELSE_NULOS. Imprime la regla que QGIS
+    da a cada entidad (legendKeysForFeature): la tabla de la regresion."""
+    from qgis.core import QgsRenderContext
+    for nombre, filtros in sorted(REGLAS_ELSE_NULOS.items()):
+        capa = QgsVectorLayer(os.path.join(DIR_DATOS, "nulos.gdb")
+                              + "|layername=cuadros", "Else nulos", "ogr")
+        if not capa.isValid():
+            sys.exit("nulos.gdb no valida (corre antes run_regresion_qml.py)")
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        for i, filtro in enumerate(filtros):
+            raiz.appendChild(QgsRuleBasedRenderer.Rule(
+                _relleno("#e41a1c", 0.26), 0, 0, filtro, "Regla %d" % (i + 1)))
+        raiz.appendChild(QgsRuleBasedRenderer.Rule(
+            _relleno("#999999", 0.26), 0, 0, "ELSE", "Resto"))
+        capa.setRenderer(QgsRuleBasedRenderer(raiz))
+        _guardar_qml(capa, nombre + ".qml")
+        ctx = QgsRenderContext()
+        rend = capa.renderer().clone()
+        rend.startRender(ctx, capa.fields())
+        etiquetas = {i.ruleKey(): i.label() for i in rend.legendSymbolItems()}
+        por_regla = {}
+        for f in capa.getFeatures():
+            for k in rend.legendKeysForFeature(f, ctx):
+                if k in etiquetas:
+                    por_regla.setdefault(etiquetas[k], []).append(f.id())
+        rend.stopRender(ctx)
+        print("   QGIS", nombre, sorted(por_regla.items()))
+
+
 def qml_unidad_pixel():
     """Marcador con tamanyo y borde en PIXELES (estilos pensados para
     pantalla). Hasta la v0.4.0 la capa entera fallaba por la unidad."""
@@ -1396,6 +1438,7 @@ GENERADORES = {
     "xyz_wmts": qgz_xyz_wmts,
     "wms_capa_viva": qml_wms_capa_viva,
     "reglas_else_dos_campos": qml_reglas_else_dos_campos,
+    "reglas_else_nulos": qml_reglas_else_nulos,
     "categorizado_decimales": qml_categorizado_decimales,
     "unidad_pixel": qml_unidad_pixel,
     "relleno_offset": qml_relleno_offset,

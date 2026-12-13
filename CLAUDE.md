@@ -297,12 +297,20 @@ es un WMTS contra la URL base.
   `_SUBTRAMOS_RAMPA` (32) con los extremos en RGB y algoritmo HSV explícito.
   Residuo: ±4 niveles, el muestreo de ArcMap (no baja con más subtramos, y con
   128 el blanco puro sale 252).
-- **ELSE de un rule-based**: conjunción por regla, cada una con el `IS NULL` de
-  SUS campos: `(NOT ((f1)) OR "A" IS NULL) AND (NOT ((f2)) OR "B" IS NULL)`. La
-  forma `NOT (f1 OR f2) OR "A" IS NULL OR "B" IS NULL` (hasta la v0.5.0) metía
-  en el ELSE entidades que casaban con otra regla. Para saber qué regla da QGIS
-  a cada entidad, **`legendKeysForFeature`**: `symbolsForFeature` devuelve el
-  símbolo del ELSE en TODAS las entidades.
+- **ELSE de un rule-based** = «ningún filtro es CIERTO» (en QGIS un filtro
+  desconocido por un nulo cuenta como no cierto). En SQL es `f IS NOT TRUE`,
+  que ArcGIS no tiene: `parser_qgis._arbol_filtro` parte el filtro en átomos
+  (comparaciones, desconocidas si y solo si un campo suyo es nulo; o
+  `IS [NOT] NULL`, de dos valores) y `_no_verdad`/`_no_falso` lo reescriben
+  sin desconocidos. ELSE = `(_no_verdad(f1)) AND (_no_verdad(f2))`. Para una
+  comparación suelta da `NOT (f) OR "A" IS NULL`, la fórmula de la v0.5.0, que
+  fallaba con `"G" IS NULL OR …`, con un `OR` entre campos (la entidad salía en
+  su regla y en el ELSE) y con campos sin comillas (`G = '1'`: los nulos en
+  ningún `.lyr`). Medido en GDB, R-04/R-05; en shapefile no se ve porque arcpy
+  lee el vacío como `' '`. Lo que no se sabe analizar (COALESCE, CASE, un
+  paréntesis de expresión) usa la fórmula vieja con aviso. Para saber qué regla
+  da QGIS a cada entidad, **`legendKeysForFeature`**: `symbolsForFeature`
+  devuelve el símbolo del ELSE en TODAS las entidades.
 - **Alfa 0 vectorial** = invisible, no "transparencia parcial": contorno/línea
   → `style="no"`, trama Qt → hueco, relleno de marcador → `rgb=None` (el emisor
   lo pinta `NullColor` con `_color_o_nulo`, solo en marcadores: en el resto un

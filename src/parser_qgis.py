@@ -1588,38 +1588,234 @@ def _renderer_raster_banda_unica(rr_elem, tipo, avisos):
 
 
 def _campos_citados(filtro):
-    """Nombres de campo entrecomillados en un filtro QGIS, en orden."""
+    """Nombres de campo entrecomillados en un filtro QGIS, en orden. Solo
+    para la formula de respaldo del ELSE (`_defquery_else`)."""
     vistos, fuera = set(), []
-    for m in re.finditer(r'"([^"]+)"', filtro):
+    for m in re.finditer(u'"([^"]+)"', filtro):
         if m.group(1) not in vistos:
             vistos.add(m.group(1))
             fuera.append(m.group(1))
     return fuera
 
 
-def _defquery_else(filtros):
+class _FiltroNoAnalizable(Exception):
+    """El filtro tiene algo que `_arbol_filtro` no sabe clasificar."""
+
+
+# Literal '...' (con '' dentro), campo "..." (con "" dentro), parentesis,
+# palabra (letra unicode o _), numero, operador de dos caracteres o cualquier
+# otro caracter suelto.
+_RE_TOKEN = re.compile(
+    u"\\s*(?:('(?:[^']|'')*')|(\"(?:[^\"]|\"\")*\")|(\\()|(\\))"
+    u"|([^\\W\\d]\\w*)|(\\d+(?:\\.\\d*)?(?:[eE][-+]?\\d+)?|\\.\\d+)"
+    u"|(<>|!=|<=|>=|\\|\\||\\$\\w+|\\S))", re.UNICODE)
+_PALABRAS_SQL = frozenset([u"AND", u"OR", u"NOT", u"IS", u"NULL", u"LIKE",
+                           u"ILIKE", u"IN", u"BETWEEN", u"TRUE", u"FALSE",
+                           u"ESCAPE"])
+# Funciones que devuelven algo NO nulo con un argumento nulo: con ellas un
+# atomo deja de ser «desconocido si su campo es nulo» y la cuenta no vale.
+_FUNCIONES_QUE_TAPAN_NULOS = frozenset([u"COALESCE", u"IFNULL", u"NULLIF",
+                                        u"IF", u"CASE", u"TRY"])
+
+
+def _tokens_filtro(filtro):
+    """-> lista de (tipo, texto, inicio, fin). Tipos: str, campo, (, ),
+    palabra, num, op."""
+    tipos = ("str", "campo", "(", ")", "palabra", "num", "op")
+    fuera, pos = [], 0
+    filtro = filtro.rstrip()
+    while pos < len(filtro):
+        m = _RE_TOKEN.match(filtro, pos)
+        if not m or m.end() == pos:
+            raise _FiltroNoAnalizable(u"no se puede leer en la posicion %d"
+                                      % pos)
+        for n, tipo in enumerate(tipos):
+            if m.group(n + 1) is not None:
+                fuera.append((tipo, m.group(n + 1), m.start(n + 1),
+                              m.end(n + 1)))
+                break
+        pos = m.end()
+    return fuera
+
+
+def _es(token, palabra):
+    return token[0] == "palabra" and token[1].upper() == palabra
+
+
+def _arbol_filtro(filtro):
+    """Filtro de QGIS -> arbol booleano: ("and"|"or", [hijos]), ("not", hijo)
+    o ("atomo", texto, campos, dos_valores).
+
+    Un ATOMO es lo que queda entre AND/OR de primer nivel (`"A" = 1`,
+    `"A" IN (1, 2)`, `"A" BETWEEN 1 AND 5`, `lower("A") LIKE 'x%'`).
+    `dos_valores`: nunca es desconocido (`"A" IS [NOT] NULL`, o sin campos);
+    los demas son desconocidos si y solo si alguno de sus campos es nulo, que
+    es lo que hace SQL con una comparacion. Los campos se reconocen con y sin
+    comillas (`G = '1'` es valido en QGIS), nunca dentro de un literal."""
+    tokens = _tokens_filtro(filtro)
+    pos = [0]
+
+    def ver(k=0):
+        return tokens[pos[0] + k] if pos[0] + k < len(tokens) else None
+
+    def o():
+        hijos = [y()]
+        while ver() is not None and _es(ver(), u"OR"):
+            pos[0] += 1
+            hijos.append(y())
+        return hijos[0] if len(hijos) == 1 else ("or", hijos)
+
+    def y():
+        hijos = [no()]
+        while ver() is not None and _es(ver(), u"AND"):
+            pos[0] += 1
+            hijos.append(no())
+        return hijos[0] if len(hijos) == 1 else ("and", hijos)
+
+    def no():
+        if ver() is not None and _es(ver(), u"NOT"):
+            pos[0] += 1
+            return ("not", no())
+        if ver() is not None and ver()[0] == "(":
+            pos[0] += 1
+            dentro = o()
+            if ver() is None or ver()[0] != ")":
+                raise _FiltroNoAnalizable(u"parentesis sin cerrar")
+            pos[0] += 1
+            siguiente = ver()
+            if siguiente is not None and siguiente[0] != ")" and not (
+                    _es(siguiente, u"AND") or _es(siguiente, u"OR")):
+                # `("A" + 1) > 2`: el parentesis era de una expresion, no
+                # de un grupo booleano.
+                raise _FiltroNoAnalizable(u"parentesis de expresion")
+            return dentro
+        return atomo()
+
+    def atomo():
+        inicio, nivel, entre = pos[0], 0, False
+        while ver() is not None:
+            tk = ver()
+            if tk[0] == "(":
+                nivel += 1
+            elif tk[0] == ")":
+                if nivel == 0:
+                    break
+                nivel -= 1
+            elif nivel == 0 and _es(tk, u"BETWEEN"):
+                entre = True
+            elif nivel == 0 and _es(tk, u"AND") and entre:
+                entre = False  # el AND de BETWEEN x AND y es del atomo
+            elif nivel == 0 and (_es(tk, u"AND") or _es(tk, u"OR")):
+                break
+            pos[0] += 1
+        trozo = tokens[inicio:pos[0]]
+        if not trozo:
+            raise _FiltroNoAnalizable(u"falta una condicion")
+        campos = []
+        for k, tk in enumerate(trozo):
+            siguiente = trozo[k + 1] if k + 1 < len(trozo) else None
+            if tk[0] == "palabra" and siguiente is not None \
+                    and siguiente[0] == "(":
+                if tk[1].upper() in _FUNCIONES_QUE_TAPAN_NULOS:
+                    raise _FiltroNoAnalizable(u"funcion %s" % tk[1])
+                continue
+            if tk[0] == "palabra" and tk[1].upper() == u"CASE":
+                raise _FiltroNoAnalizable(u"CASE")
+            if tk[0] == "campo":
+                nombre = tk[1][1:-1].replace(u'""', u'"')
+            elif tk[0] == "palabra" and tk[1].upper() not in _PALABRAS_SQL:
+                nombre = tk[1]
+            else:
+                continue
+            if nombre not in campos:
+                campos.append(nombre)
+        texto = filtro[trozo[0][2]:trozo[-1][3]]
+        palabras = [tk[1].upper() for tk in trozo if tk[0] == "palabra"]
+        es_nulo = len(campos) == 1 and len(trozo) in (3, 4) \
+            and palabras[-2:] in ([u"IS", u"NULL"], [u"NOT", u"NULL"]) \
+            and _es(trozo[1], u"IS")
+        return ("atomo", texto, campos, es_nulo or not campos)
+
+    arbol = o()
+    if ver() is not None:
+        raise _FiltroNoAnalizable(u"sobra '%s'" % ver()[1])
+    return arbol
+
+
+def _no_verdad(nodo):
+    """SQL que es cierto si y solo si `nodo` NO es cierto (falso o
+    desconocido), sin dar nunca desconocido. Es «IS NOT TRUE», que el SQL de
+    ArcGIS no tiene."""
+    tipo = nodo[0]
+    if tipo == "atomo":
+        _, texto, campos, dos_valores = nodo
+        if dos_valores:
+            return u"NOT (%s)" % texto
+        return u" OR ".join([u"NOT (%s)" % texto] +
+                            [u'"%s" IS NULL' % c for c in campos])
+    if tipo == "not":
+        return _no_falso(nodo[1])
+    junta = u" OR " if tipo == "and" else u" AND "
+    return junta.join(u"(%s)" % _no_verdad(h) for h in nodo[1])
+
+
+def _no_falso(nodo):
+    """SQL que es cierto si y solo si `nodo` NO es falso (cierto o
+    desconocido), sin dar nunca desconocido."""
+    tipo = nodo[0]
+    if tipo == "atomo":
+        _, texto, campos, dos_valores = nodo
+        if dos_valores:
+            return u"(%s)" % texto
+        return u" OR ".join([u"(%s)" % texto] +
+                            [u'"%s" IS NULL' % c for c in campos])
+    if tipo == "not":
+        return _no_verdad(nodo[1])
+    junta = u" AND " if tipo == "and" else u" OR "
+    return junta.join(u"(%s)" % _no_falso(h) for h in nodo[1])
+
+
+def _defquery_else(filtros, avisos=None):
     """Filtro de la regla ELSE = lo que no casa con ninguna otra regla.
 
-    En SQL, NOT(campo LIKE x) es NULL cuando campo es NULL, asi que la fila se
-    perderia; QGIS en cambio SI la mete en el ELSE. Por eso cada regla lleva
-    el IS NULL de SUS campos citados.
+    QGIS mete una entidad en el ELSE si NINGUN filtro es CIERTO (un filtro
+    desconocido por un nulo cuenta como no cierto). En SQL eso es
+    `f IS NOT TRUE`, que ArcGIS no tiene: `_no_verdad` lo reescribe sobre el
+    arbol del filtro (`_arbol_filtro`) sin que pueda salir desconocido, y el
+    ELSE es la conjuncion `(_no_verdad(f1)) AND (_no_verdad(f2))`.
 
-    Es una CONJUNCION por regla: `(NOT (f1) OR "A" IS NULL) AND (NOT (f2) OR
-    "B" IS NULL)`. Hasta la v0.4.0 era `NOT (f1 OR f2) OR "A" IS NULL OR "B"
-    IS NULL`, y una entidad con A nulo que SI casaba con la regla 2 entraba
-    tambien en el ELSE: ArcMap la dibujaba con dos .lyr (medido con arcpy
-    sobre una GDB, auditoria 2026-10-25).
+    Historia: hasta la v0.4.0 era `NOT (f1 OR f2) OR "A" IS NULL OR ...`
+    (una entidad con A nulo que casaba con la regla 2 entraba tambien en el
+    ELSE). La v0.5.0 lo hizo por regla, `NOT (f) OR <IS NULL de sus campos
+    entre comillas>`, que solo es exacto si el filtro nunca es cierto con un
+    campo nulo: `"G" IS NULL OR "G" = ''` (o un OR entre dos campos) metia la
+    entidad en su regla Y en el ELSE, y un campo sin comillas (`G = '1'`) no
+    llevaba su IS NULL y los nulos no salian en ningun .lyr (medido en GDB,
+    R-04 y R-05). Para un filtro de una sola comparacion las dos formulas
+    coinciden.
+
+    Si un filtro tiene algo que no se sabe clasificar (COALESCE, CASE, un
+    parentesis de expresion), se usa para el la formula de la v0.5.0 y se
+    avisa: con nulos, la entidad puede salir en dos .lyr o en ninguno.
     """
     if not filtros:
         raise SimbologiaNoSoportada(u"regla ELSE sin reglas hermanas")
     conjuncion = []
     for filtro in filtros:
-        partes = [u"NOT ((%s))" % filtro]
-        for campo in _campos_citados(filtro):
-            parte = u'"%s" IS NULL' % campo
-            if parte not in partes:
-                partes.append(parte)
-        conjuncion.append(u" OR ".join(partes))
+        try:
+            conjuncion.append(_no_verdad(_arbol_filtro(filtro)))
+        except _FiltroNoAnalizable as e:
+            partes = [u"NOT ((%s))" % filtro]
+            for campo in _campos_citados(filtro):
+                parte = u'"%s" IS NULL' % campo
+                if parte not in partes:
+                    partes.append(parte)
+            conjuncion.append(u" OR ".join(partes))
+            if avisos is not None:
+                avisos.append(
+                    u"no se puede garantizar el ELSE con nulos para el filtro "
+                    u"«%s» (%s): una entidad con un campo nulo puede salir en "
+                    u"dos .lyr o en ninguno" % (filtro, e))
     if len(conjuncion) == 1:
         return conjuncion[0]
     return u" AND ".join(u"(%s)" % c for c in conjuncion)
@@ -1723,7 +1919,7 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
                     u"definition query, que es lo que dibuja QGIS" % etiqueta)
                 plan.append((regla, None))
                 continue
-            plan.append((regla, _defquery_else(filtros_normales)))
+            plan.append((regla, _defquery_else(filtros_normales, avisos)))
             continue
         if filtro:
             plan.append((regla, filtro))
