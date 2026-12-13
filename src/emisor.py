@@ -591,7 +591,12 @@ def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None):
         # mismo render con y sin histograma).
         if minimo is None:
             raise RuntimeError(u"sin minimo del raster para el primer corte")
-        ccr.Break[0] = minimo
+        # Si el primer techo de QGIS queda POR DEBAJO del minimo, esa clase
+        # no tiene celdas, pero Break[0] = minimo > Break[1] deja los cortes
+        # sin ascender y ArcMap pinta celdas con el color de otra clase
+        # (medido por render, R-10). Con Break[0] en el techo, la clase queda
+        # vacia (como en QGIS) y sigue en la leyenda.
+        ccr.Break[0] = min(minimo, float(renderer_modelo.clases[0].superior))
         for i, clase in enumerate(renderer_modelo.clases):
             ccr.Break[i + 1] = float(clase.superior)
         rr.Update()

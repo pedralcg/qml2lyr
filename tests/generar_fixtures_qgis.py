@@ -438,6 +438,38 @@ def qml_raster_cortes():
     print("escrito", os.path.join(destino, "cortes.tif.aux.xml"))
 
 
+def qml_raster_cortes_bajo_minimo():
+    """Pseudocolor DISCRETO con el PRIMER corte (1,0) por debajo del minimo
+    del raster (1,5): la clase no tiene celdas. Hasta la v0.5.1 el emisor
+    ponia Break[0] = minimo > Break[1] y los cortes no ascendian: una celda
+    salia con el color de otra clase (R-10). Imprime el color que QGIS da a
+    cada celda (shade), en el orden de las filas del raster."""
+    from qgis.core import (QgsColorRampShader, QgsRasterShader,
+                           QgsSingleBandPseudoColorRenderer)
+    capa = QgsRasterLayer(os.path.join(DIR_DATOS, "cortes.tif"), "Cortes")
+    if not capa.isValid():
+        sys.exit("cortes.tif no valido (corre antes run_regresion_qml.py)")
+    rampa = QgsColorRampShader(0, 45, None, QgsColorRampShader.Discrete)
+    rampa.setColorRampItemList([
+        QgsColorRampShader.ColorRampItem(1.0, QColor("#0000ff"), "vacia"),
+        QgsColorRampShader.ColorRampItem(10, QColor("#38a800"), "llano"),
+        QgsColorRampShader.ColorRampItem(30, QColor("#ffff00"), "medio"),
+        QgsColorRampShader.ColorRampItem(float("inf"), QColor("#e60000"),
+                                         "fuerte")])
+    sombreado = QgsRasterShader()
+    sombreado.setRasterShaderFunction(rampa)
+    capa.setRenderer(QgsSingleBandPseudoColorRenderer(
+        capa.dataProvider(), 1, sombreado))
+    _guardar_qml(capa, "raster_cortes_bajo_minimo.qml")
+    bloque = capa.dataProvider().block(1, capa.extent(), 3, 3)
+    for fila in range(3):
+        colores = []
+        for col in range(3):
+            ok, r, g, b, a = rampa.shade(bloque.value(fila, col))
+            colores.append("#%02x%02x%02x" % (r, g, b) if ok else None)
+        print("   QGIS fila", fila, colores)
+
+
 def _etiquetar(capa, campo, es_expresion, tamano, unidad, color, negrita=False,
                cursiva=False, halo=None, escalas=None):
     from qgis.core import (Qgis, QgsPalLayerSettings, QgsTextBufferSettings,
@@ -1261,6 +1293,7 @@ GENERADORES = {
     "categorizado_multicampo": qml_categorizado_multicampo,
     "categorizado_multicampo_barras": qml_categorizado_multicampo_barras,
     "raster_cortes": qml_raster_cortes,
+    "raster_cortes_bajo_minimo": qml_raster_cortes_bajo_minimo,
     "raster_rgb": qml_raster_rgb,
     "etiquetas_simples": qml_etiquetas_simples,
     "etiquetas_expresion": qml_etiquetas_expresion,

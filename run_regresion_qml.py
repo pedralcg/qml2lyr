@@ -1249,6 +1249,48 @@ def _colores_celdas_arcmap(ruta_lyr, png):
     return colores
 
 
+# Color que QGIS 3.44.15 da a cada celda de cortes.tif con
+# raster_cortes_bajo_minimo.qml (QgsColorRampShader.shade), por filas.
+_LLANO, _MEDIO, _FUERTE = (56, 168, 0), (255, 255, 0), (230, 0, 0)
+COLORES_QGIS_CORTES_BAJO_MINIMO = [[_LLANO, _MEDIO, _MEDIO],
+                                   [_FUERTE, _LLANO, _FUERTE],
+                                   [_MEDIO, _LLANO, _FUERTE]]
+
+
+def caso_raster_cortes_bajo_minimo(fallos):
+    """(R-10) Pseudocolor DISCRETE con el primer corte (1,0) por debajo del
+    minimo del raster (1,5). Hasta la v0.5.1, Break[0] = minimo > Break[1]:
+    cortes no ascendentes y celdas con el color de otra clase. Medido por
+    render, celda a celda, contra el color de QGIS. La clase vacia sigue en
+    la leyenda, como en QGIS."""
+    import shutil
+    carpeta = os.path.join(DIR_OUT, "cortes_bajo_minimo")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    os.makedirs(carpeta)
+    for ext in (".tif", ".tfw"):
+        shutil.copy(RASTER_CORTES[:-4] + ext, carpeta)
+    raster = os.path.join(carpeta, "cortes.tif")
+    shutil.copy(AUX_GDAL_CORTES, raster + ".aux.xml")
+    lyr = _salida(u"raster_cortes_bajo_minimo.lyr")
+    rc, out, err = _lanzar([os.path.join(DIR_QML, u"raster_cortes_bajo_minimo.qml"),
+                            raster, lyr])
+    capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+    if not capa.get("ok"):
+        fallos.append(u"no convirtio: %r" % capa)
+        return
+    rend = lyr_dump.dump_lyr(lyr).get("renderer") or {}
+    _igual(fallos, [c.get("label") for c in rend.get("clases", [])],
+           [u"vacia", u"llano", u"medio", u"fuerte"], u"clases de la leyenda")
+    obtenido = _colores_celdas_arcmap(lyr, _salida(u"cortes_bajo_minimo.png"))
+    for fila in range(3):
+        for col in range(3):
+            esperado = COLORES_QGIS_CORTES_BAJO_MINIMO[fila][col]
+            if max(abs(a - b) for a, b in zip(obtenido[fila][col], esperado)) > 8:
+                fallos.append(u"celda (%d, %d): QGIS %r, ArcMap %r"
+                              % (fila, col, esperado, obtenido[fila][col]))
+
+
 def caso_raster_rgb(fallos):
     """(19) RGB (multibandcolor): bandas (tambien cambiadas), sin realce o
     estirado entre minimo y maximo por banda, en 8 y en 16 bits (ArcMap
@@ -2066,6 +2108,7 @@ CASOS = [
     ("categoria_oculta_con_resto", caso_categoria_oculta_con_resto),
     ("regla_desmarcada_simbolo_raro", caso_regla_desmarcada_simbolo_raro),
     ("raster_cortes_aux_gdal", caso_raster_cortes_aux_gdal),
+    ("raster_cortes_bajo_minimo", caso_raster_cortes_bajo_minimo),
     ("etiquetas", caso_etiquetas),
     ("etiquetas_degradan", caso_etiquetas_degradan),
     ("lyr_dump_lineas", caso_lyr_dump_lineas),
