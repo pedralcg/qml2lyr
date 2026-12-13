@@ -210,7 +210,9 @@ es un WMTS contra la URL base.
   salta. Con un **punto** en el nombre de la tabla tampoco (arcpy lo toma por
   separador de esquema y culpa al dataset): se detecta antes y se avisa. La
   resolución vive en `parser_qgis.ruta_dataset` (batch) y en
-  `Qml2LyrPlugin._resolver_dato` (plugin) — son dos porque son dos runtimes.
+  `plugin/qml2lyr/datos.py` (plugin, sin QGIS) — son dos porque son dos runtimes;
+  `tests/test_plugin_datos.py` comprueba caso a caso que aceptan y rechazan lo
+  mismo (la guarda del punto estuvo solo en el motor hasta la v0.6.0).
 - **`ILayer.MinimumScale`/`MaximumScale` y el `Angle` del marcador sobreviven al
   `.lyr`.** Las escalas usan la MISMA convención que QGIS (denominadores, 0 = sin
   límite): `minScale` → `MinimumScale`, `maxScale` → `MaximumScale`.
@@ -420,6 +422,12 @@ es un WMTS contra la URL base.
   fixtures. Es lo que corre el CI. El CI comprueba además que `parser_qgis`
   **importa en Python 3** (`python -W error`): nada de literales `ur""`, y las
   barras de las regex escapadas (`u"\\s"`).
+- **`tests/test_plugin_informe.py`** y **`tests/test_plugin_datos.py`** — py3 sin
+  QGIS (CI `plugin (py3)`): el informe del `.mxd` y la resolución del dato.
+- **QGIS 4**: `metadata.txt` declara `qgisMaximumVersion=4.99` (sin ella el máximo
+  implícito es 3.99 y QGIS 4 no carga el plugin). `deploy.ps1 -Qgis 4` despliega
+  al perfil `QGIS4`. Medido el 2026-12-13 en QGIS 4.0.0 / Qt 6.8.1 sin interfaz:
+  `run()` (vectorial con def-query, ráster) y `exportar_mxd` con capa real.
 - **`run_regresion_qml.py`** — la cadena entera con ArcGIS 10.5: lanza `emisor.py`
   como **subproceso de verdad** en sus modos (`--args-json`, posicional y
   `--batch`) y comprueba cada `.lyr` con `lyr_dump`. Datos sintéticos con arcpy

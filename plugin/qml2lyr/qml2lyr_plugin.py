@@ -32,6 +32,7 @@ from .compat_qt import (boton_mensaje, cursor_espera, nivel_mensaje,
                         tarea_sin_flags, tipos_capa)
 from .emisor_runner import ejecutar_mxd, ejecutar_qml, EmisorError
 from .informe import resumen_mxd
+from .datos import dato_existe, resolver_dato
 from . import rutas
 from .settings_dialog import SettingsDialog
 
@@ -82,52 +83,9 @@ class Qml2LyrPlugin(object):
             self.iface.removePluginMenu(MENU, self.action_mxd)
 
     # ------------------------------------------------------------ datasource
-    @staticmethod
-    def _resolver_dato(source):
-        """`layer.source()` -> (ruta que arcpy sabe abrir, error legible).
-
-        El `source` de OGR lleva la ruta y, tras `|`, tokens del proveedor:
-        `subset=` (la definition query) y `layername=` (la capa dentro de un
-        contenedor multicapa). Antes se hacia `source.split("|")[0]` y se
-        tiraban los dos: la def-query se perdia (viaja ahora por
-        `subsetString()`) y un GeoPackage acababa dando un error criptico de
-        arcpy sobre un .gpkg que no puede abrir.
-
-        GeoPackage SI se soporta: arcpy 10.5 abre `ruta.gpkg\\main.<capa>`
-        (verificado el 2026-09-20 con MakeFeatureLayer y con una emision
-        completa a .lyr).
-        """
-        trozos = source.split(u"|")
-        ruta = trozos[0]
-        layername = None
-        for trozo in trozos[1:]:
-            if trozo.startswith(u"layername="):
-                layername = trozo[len(u"layername="):]
-        ext = os.path.splitext(ruta)[1].lower()
-        if ext == u".gpkg":
-            if not layername:
-                return None, (
-                    u"Esta capa es un GeoPackage pero su origen no dice qué "
-                    u"capa de dentro usar:\n%s\n\nVuelve a añadirla en QGIS "
-                    u"eligiéndola en el selector de capas del GeoPackage, o "
-                    u"expórtala a shapefile." % ruta)
-            return u"%s\\main.%s" % (ruta, layername), None
-        if layername:
-            return None, (
-                u"Capa multicapa «%s» dentro de:\n%s\n\nSolo se convierten "
-                u"shapefile, ráster de fichero y GeoPackage. Expórtala a "
-                u"shapefile." % (layername, ruta))
-        return ruta, None
-
-    @staticmethod
-    def _dato_existe(ruta):
-        """Un .gpkg resuelto (`x.gpkg\\main.capa`) no es un fichero del
-        sistema: lo que tiene que existir es el contenedor."""
-        if os.path.exists(ruta):
-            return True
-        contenedor = os.path.dirname(ruta)
-        return (os.path.splitext(contenedor)[1].lower() == u".gpkg"
-                and os.path.exists(contenedor))
+    # Viven en `datos.py`, sin QGIS, para que el CI los pruebe.
+    _resolver_dato = staticmethod(resolver_dato)
+    _dato_existe = staticmethod(dato_existe)
 
     # ----------------------------------------------------------------- accion
     def run(self):
