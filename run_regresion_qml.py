@@ -1840,6 +1840,35 @@ def caso_modo_mxd(fallos):
            u"no sobrescribe un .mxd existente")
 
 
+QGZ_MXD_REGLA_FALLIDA = os.path.join(RAIZ, "tests", "fixtures",
+                                     "mxd_regla_fallida.qgz")
+
+
+def caso_mxd_regla_fallida(fallos):
+    """(R-07) --mxd: una capa por reglas con una regla que no convierte
+    (`$area`) entra con la que si, y la que falta va a `omitidas` con su
+    motivo. Hasta la v0.5.1, `omitidas: []` y ningun aviso."""
+    import shutil
+    carpeta = os.path.join(DIR_OUT, "mxd_regla_fallida")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    mxd = os.path.join(carpeta, u"reglas.mxd")
+    rc, out, err = _lanzar([u"--mxd", QGZ_MXD_REGLA_FALLIDA, mxd])
+    datos = _json_estricto(out, fallos)
+    if not datos or not datos.get("ok"):
+        fallos.append(u"el modo --mxd fallo: %r / %s"
+                      % (datos, err.decode("utf-8", "replace")[:400]))
+        return
+    _igual(fallos, len(datos["verificacion"]["arbol"]), 1,
+           u"capas en el MXD (%r)" % datos["verificacion"]["arbol"])
+    omitidas = datos.get("omitidas") or []
+    _igual(fallos, [o.get("nombre") for o in omitidas],
+           [u"Zonas por reglas › Grandes"], u"omitidas")
+    if omitidas and u"000358" not in (omitidas[0].get("motivo") or u"") \
+            and u"area" not in (omitidas[0].get("motivo") or u""):
+        fallos.append(u"el motivo no dice por que: %r" % omitidas[0])
+
+
 QGZ_MXD_WMS = os.path.join(RAIZ, "tests", "fixtures", "mxd_wms.qgz")
 
 #: Arbol del MXD reabierto para cada valor de --agrupar-wms (ver el
@@ -2126,6 +2155,7 @@ CASOS = [
     ("batch_wms", caso_batch_wms),
     ("xyz_que_es_wmts", caso_xyz_que_es_wmts),
     ("modo_mxd", caso_modo_mxd),
+    ("mxd_regla_fallida", caso_mxd_regla_fallida),
     ("mxd_agrupar_wms", caso_mxd_agrupar_wms),
     ("mxd_agrupar_wms_casos", caso_mxd_agrupar_wms_casos),
     ("args_json_plugin", caso_args_json_plugin),

@@ -1861,6 +1861,15 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
             salida.append(capa)
             r["en_mxd"] = True
         if salida:
+            # Una capa por reglas con alguna regla fallida entra A MEDIAS: lo
+            # que falta se dice en `omitidas`. Hasta la v0.5.1 entraba con
+            # ok=True, omitidas vacio y sin aviso (R-07).
+            for r in por_id.get(nodo["id"], []):
+                if not r["ok"]:
+                    omitidas.append({
+                        "nombre": u"%s › %s" % (nodo["nombre"],
+                                                r.get("nombre") or u"?"),
+                        "motivo": r.get("error") or u"sin motivo"})
             return salida
         ml = maplayers.get(nodo["id"])
         fallos = por_id.get(nodo["id"], [])

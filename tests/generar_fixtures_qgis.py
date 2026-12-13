@@ -1082,6 +1082,34 @@ def qgz_proyecto_mxd():
     print("escrito", salida)
 
 
+def qgz_mxd_regla_fallida():
+    """--mxd con una capa POR REGLAS en la que una regla convierte y la otra
+    no (`$area`, funcion de QGIS que ArcMap no evalua). Hasta la v0.5.1 la
+    capa entraba en el MXD solo con la primera, `ok=True`, `omitidas: []` y
+    sin aviso (R-07)."""
+    from qgis.core import QgsCoordinateReferenceSystem
+    proyecto = QgsProject.instance()
+    proyecto.clear()
+    proyecto.setCrs(QgsCoordinateReferenceSystem("EPSG:25830"))
+    capa = _vectorial("poligonos.shp", "Zonas por reglas")
+    raiz = QgsRuleBasedRenderer.Rule(None)
+    raiz.appendChild(QgsRuleBasedRenderer.Rule(
+        _relleno("#e41a1c", 0.26), 0, 0, "\"TIPO\" = 'A'", "Tipo A"))
+    raiz.appendChild(QgsRuleBasedRenderer.Rule(
+        _relleno("#377eb8", 0.26), 0, 0, "$area > 100", "Grandes"))
+    capa.setRenderer(QgsRuleBasedRenderer(raiz))
+    proyecto.addMapLayer(capa)
+    proyecto.writeEntryBool("Paths", "/Absolute", False)
+    metadatos = proyecto.metadata()
+    metadatos.setAuthor("qml2lyr tests")
+    proyecto.setMetadata(metadatos)
+    salida = os.path.join(DIR_FIX, "mxd_regla_fallida.qgz")
+    if not proyecto.write(salida):
+        sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+    proyecto.clear()
+    print("escrito", salida)
+
+
 def qgz_mxd_wms():
     """Proyecto para --mxd con --agrupar-wms, contra el WMS local:
 
@@ -1304,6 +1332,7 @@ GENERADORES = {
     "batch_wms": qgz_batch_wms,
     "proyecto_mxd": qgz_proyecto_mxd,
     "mxd_wms": qgz_mxd_wms,
+    "mxd_regla_fallida": qgz_mxd_regla_fallida,
     "xyz_wmts": qgz_xyz_wmts,
     "wms_capa_viva": qml_wms_capa_viva,
     "reglas_else_dos_campos": qml_reglas_else_dos_campos,
