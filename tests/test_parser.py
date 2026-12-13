@@ -52,7 +52,7 @@ def test_regla_desmarcada(fallos):
     capas = _qml("reglas_con_desmarcada.qml")
     _igual(fallos, [c.nombre for c in capas], [u"Rios", u"Resto"], u"reglas")
     _igual(fallos, capas[1].defquery,
-           u'NOT (("TIPO" = \'rio\')) OR "TIPO" IS NULL', u"def-query del ELSE")
+           u'NOT ("TIPO" = \'rio\') OR "TIPO" IS NULL', u"def-query del ELSE")
 
 
 def test_regla_desmarcada_simbolo_raro(fallos):
@@ -538,8 +538,35 @@ def test_else_dos_campos(fallos):
     _igual(fallos, [c.nombre for c in capas], [u"G uno", u"Rural", u"Resto"],
            u"reglas")
     _igual(fallos, capas[2].defquery,
-           u'(NOT (("G" = \'1\')) OR "G" IS NULL) AND '
-           u'(NOT (("R" = \'Rural\')) OR "R" IS NULL)', u"def-query del ELSE")
+           u'(NOT ("G" = \'1\') OR "G" IS NULL) AND '
+           u'(NOT ("R" = \'Rural\') OR "R" IS NULL)', u"def-query del ELSE")
+
+
+def test_else_nulos(fallos):
+    """QGIS 3.44.15 (R-04, R-05): el ELSE es «ningun filtro es CIERTO»,
+    reescrito sin desconocidos. Una regla ya cierta con el nulo no lleva su
+    IS NULL; un campo sin comillas si; un OR reparte el IS NULL por campo."""
+    for fixture, esperado in (
+            ("reglas_else_nulo_en_regla.qml",
+             u'(NOT ("G" IS NULL)) AND (NOT ("G" = \'\') OR "G" IS NULL)'),
+            ("reglas_else_sin_comillas.qml",
+             u'NOT (G = \'1\') OR "G" IS NULL'),
+            ("reglas_else_or_dos_campos.qml",
+             u'(NOT ("G" = \'9\') OR "G" IS NULL) AND '
+             u'(NOT ("R" = \'Rural\') OR "R" IS NULL)')):
+        capas = _qml(fixture)
+        _igual(fallos, capas[-1].defquery, esperado,
+               u"def-query del ELSE de %s" % fixture)
+    # Lo que no se sabe analizar: formula de la v0.5.0 y aviso.
+    avisos = []
+    q = parser_qgis._defquery_else([u'coalesce("A", 0) = 1'], avisos)
+    _igual(fallos, q, u'NOT ((coalesce("A", 0) = 1)) OR "A" IS NULL',
+           u"respaldo con COALESCE")
+    if not any(u"no se puede garantizar" in a for a in avisos):
+        fallos.append(u"sin aviso del respaldo: %r" % avisos)
+    # Comillas dobles DENTRO de un literal: no son un campo.
+    _igual(fallos, parser_qgis._defquery_else([u'"A" = \'di "x"\'']),
+           u'NOT ("A" = \'di "x"\') OR "A" IS NULL', u"literal con comillas")
 
 
 def test_unidad_pixel(fallos):

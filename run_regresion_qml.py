@@ -46,6 +46,21 @@ FILAS_NULOS = [(u"1", u"Forestal MUP"), (u"1", u""), (u"1", None),
 GDB_NULOS = os.path.join(DIR_DATOS, "nulos.gdb")
 FC_NULOS = os.path.join(GDB_NULOS, "cuadros")
 SHP_NULOS = os.path.join(DIR_DATOS, "cuadros_nulos.shp")
+# Estirados (R-08, R-09): 3x3 flotantes. RASTER_ESTIRADO va de 0 a 100 (las
+# paradas del fixture, de 20 a 80, no lo cubren); RASTER_ESTIRADO_DESIGUAL de
+# 0 a 1000 con paradas en 0, 10 y 1000 (un tramo fino y uno ancho).
+RASTER_ESTIRADO = os.path.join(DIR_DATOS, "estirado.tif")
+RASTER_ESTIRADO_DESIGUAL = os.path.join(DIR_DATOS, "estirado_desigual.tif")
+VALORES_ESTIRADO = [[0.0, 10.0, 20.0], [35.0, 50.0, 65.0], [80.0, 90.0, 100.0]]
+VALORES_ESTIRADO_DESIGUAL = [[0.0, 2.0, 5.0], [8.0, 10.0, 100.0],
+                             [500.0, 900.0, 1000.0]]
+# Campos numericos con decimales (R-01): Double y Float, en GDB y shapefile.
+# 0.1 + 0.2 es 0.30000000000000004 en Double y ArcMap lo compone como «0,3»;
+# 0.00001 lo compone «0,00001» (sin exponente) y 2/3 con 15 cifras.
+VALORES_DECIMALES = [1.5, 3.0, 0.1 + 0.2, 2.0 / 3, 0.00001, -2.75]
+GDB_DECIMALES = os.path.join(DIR_DATOS, "decimales.gdb")
+FC_DECIMALES = os.path.join(GDB_DECIMALES, "decimales")
+SHP_DECIMALES = os.path.join(DIR_DATOS, "decimales.shp")
 RASTER_RGB = os.path.join(DIR_DATOS, "rgb.tif")
 RASTER_RGB16 = os.path.join(DIR_DATOS, "rgb16.tif")
 # Raster flotante SIN estadisticas: el caso de la pendiente de Majal Blanco.
@@ -128,6 +143,16 @@ def _preparar_datos():
             if os.path.exists(sidecar):
                 os.remove(sidecar)
 
+    for ruta, valores in ((RASTER_ESTIRADO, VALORES_ESTIRADO),
+                          (RASTER_ESTIRADO_DESIGUAL, VALORES_ESTIRADO_DESIGUAL)):
+        if not arcpy.Exists(ruta):
+            import numpy
+            arcpy.NumPyArrayToRaster(
+                numpy.array(valores, dtype="float32"),
+                arcpy.Point(600000, 4200000), 10, 10).save(ruta)
+            arcpy.DefineProjection_management(ruta, sr)
+            arcpy.CalculateStatistics_management(ruta)
+
     # Rasters de 3 bandas con los mismos valores: rgb.tif en 8 bits (como las
     # ortos) y rgb16.tif en 16 bits sin signo. ArcMap estira distinto segun el
     # tipo (medido, ver emisor._renderer_rgb). CompositeBands saca 16 bits
@@ -174,6 +199,21 @@ def _preparar_datos():
             if es_shp:
                 g, r = g or u"", r or u""
             cur.insertRow([arcpy.Polygon(anillo, sr), g, r])
+        del cur
+
+    for ws, nombre, ruta in ((GDB_DECIMALES, "decimales", FC_DECIMALES),
+                             (DIR_DATOS, "decimales.shp", SHP_DECIMALES)):
+        if ws == GDB_DECIMALES and not arcpy.Exists(GDB_DECIMALES):
+            arcpy.CreateFileGDB_management(DIR_DATOS, "decimales.gdb")
+        if arcpy.Exists(ruta):
+            continue
+        arcpy.CreateFeatureclass_management(ws, nombre, "POINT",
+                                            spatial_reference=sr)
+        arcpy.AddField_management(ruta, "D", "DOUBLE")
+        arcpy.AddField_management(ruta, "F", "FLOAT")
+        cur = arcpy.da.InsertCursor(ruta, ["SHAPE@XY", "D", "F"])
+        for i, v in enumerate(VALORES_DECIMALES):
+            cur.insertRow([(600000 + i * 50, 4200000), v, v])
         del cur
 
     if not os.path.exists(GPKG):
@@ -564,7 +604,7 @@ def caso_regla_desmarcada(fallos):
     volcado = lyr_dump.dump_lyr(lyr_resto)
     # El ELSE solo puede negar los filtros de las reglas que SI se dibujan.
     _igual(fallos, volcado.get("defquery"),
-           u'NOT (("TIPO" = \'rio\')) OR "TIPO" IS NULL',
+           u'NOT ("TIPO" = \'rio\') OR "TIPO" IS NULL',
            u"def-query del ELSE")
     avisos = u" | ".join(a for c in capas for a in c.get("avisos", []))
     for trozo in (u"desmarcada", u"scalemindenom"):
@@ -748,6 +788,47 @@ def caso_categoria_oculta(fallos):
                u"categorias del .lyr")
 
 
+def caso_categoria_oculta_con_resto(fallos):
+    """(R-03) Categoria oculta + «todos los demas»: QGIS no la dibuja
+    (`willRenderFeature`: [True, False] en los dos fixtures). Hasta la v0.5.1
+    no se emitia y ArcMap la pintaba con el simbolo por defecto. Ahora va
+    como clase con simbolo nulo: `SymbolByFeature` le da ESE simbolo (no el
+    del resto) y el volcado lo dice nulo."""
+    for qml, dato, color_a, gris in (
+            (u"categoria_oculta_con_resto.qml", SHP_POLIGONOS, u"#e41a1c",
+             u"#999999"),
+            (u"categoria_oculta_con_resto_puntos.qml", SHP_PUNTOS, u"#377eb8",
+             u"#999999")):
+        lyr = _salida(qml.replace(u".qml", u".lyr"))
+        rc, out, err = _lanzar([os.path.join(DIR_QML, qml), dato, lyr])
+        datos = _json_estricto(out, fallos)
+        if not datos or not datos.get("ok"):
+            fallos.append(u"%s: no convirtio: %r / %s" % (qml, datos, err[:300]))
+            continue
+        colores = _color_por_entidad(lyr)
+        _igual(fallos, colores[0], color_a, u"%s: la visible" % qml)
+        if colores[1] == gris:
+            fallos.append(u"%s: la oculta sale con el simbolo del resto" % qml)
+        clases = (lyr_dump.dump_lyr(lyr).get("renderer") or {}).get("clases", [])
+        oculta = [c for c in clases if c.get("valor") in (u"B", u"vertice")]
+        if len(oculta) != 1:
+            fallos.append(u"%s: sin clase para la oculta: %r" % (qml, clases))
+        else:
+            fallos.extend(u"%s: simbolo de la oculta: %r" % (qml, oculta[0]["simbolo"])
+                          for _ in [0] if not _simbolo_invisible(oculta[0]["simbolo"]))
+
+
+def _simbolo_invisible(volcado):
+    """¿El simbolo volcado por lyr_dump no pinta nada? Relleno: color nulo o
+    hueco, y contorno nulo. Marcador: color nulo y sin borde."""
+    relleno_nulo = (volcado.get("color") or {}).get("nulo") is True \
+        or volcado.get("estilo") == u"no"
+    contorno = volcado.get("contorno")
+    if isinstance(contorno, dict):  # relleno
+        return relleno_nulo and contorno.get("estilo") == u"no"
+    return relleno_nulo and not contorno  # marcador: True/False
+
+
 def caso_regla_desmarcada_simbolo_raro(fallos):
     """(10) Una regla DESMARCADA con un simbolo NO soportado no tumba la capa.
 
@@ -898,6 +979,41 @@ def caso_else_dos_campos(fallos):
     _igual(fallos, por_regla, {u"G uno": [1, 2, 3], u"Rural": [4],
                                u"Resto": [5, 6]},
            u"entidades que dibuja cada .lyr (QGIS: 1-3, 4, 5-6)")
+
+
+# Regla que QGIS 3.44.15 da a cada entidad de nulos.gdb (legendKeysForFeature,
+# ver generar_fixtures_qgis.qml_reglas_else_nulos).
+ELSE_NULOS_QGIS = {
+    u"reglas_else_nulo_en_regla": {u"Regla 1": [4, 5], u"Resto": [1, 2, 3, 6]},
+    u"reglas_else_sin_comillas": {u"Regla 1": [1, 2, 3], u"Resto": [4, 5, 6]},
+    u"reglas_else_or_dos_campos": {u"Regla 1": [4, 6], u"Resto": [1, 2, 3, 5]},
+}
+
+
+def caso_else_nulos(fallos):
+    """(R-04, R-05) ELSE con nulos en la GDB: una regla ya cierta con el nulo
+    (`"G" IS NULL OR ...`), un OR entre dos campos y un campo sin comillas
+    (`G = '1'`). Que entidades dibuja cada .lyr (su def-query aplicada) tiene
+    que ser lo de QGIS: cada entidad en UN solo .lyr. Con el ELSE de la
+    v0.5.1: 4 y 5 en dos .lyr, 4 en dos .lyr, y 4-5 en ninguno."""
+    import arcpy
+    for nombre, esperado in sorted(ELSE_NULOS_QGIS.items()):
+        base = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                FC_NULOS, base])
+        datos = _json_estricto(out, fallos) or {}
+        capas = datos.get("capas") or []
+        if not capas or not all(c.get("ok") for c in capas):
+            fallos.append(u"%s: no convirtio: %r / %s" % (nombre, datos, err[:300]))
+            continue
+        por_regla = {}
+        for c in capas:
+            capa = arcpy.mapping.Layer(c["salida"])
+            por_regla[c["nombre"]] = sorted(
+                f[0] for f in arcpy.da.SearchCursor(capa, ["OID@"]))
+            del capa
+        _igual(fallos, por_regla, esperado,
+               u"%s: entidades que dibuja cada .lyr" % nombre)
 
 
 def caso_multicapa_linea_marcador(fallos):
@@ -1186,6 +1302,145 @@ def _colores_celdas_arcmap(ruta_lyr, png):
     return colores
 
 
+# Color que QGIS 3.44.15 da a cada celda de cortes.tif con
+# raster_cortes_bajo_minimo.qml (QgsColorRampShader.shade), por filas.
+_LLANO, _MEDIO, _FUERTE = (56, 168, 0), (255, 255, 0), (230, 0, 0)
+COLORES_QGIS_CORTES_BAJO_MINIMO = [[_LLANO, _MEDIO, _MEDIO],
+                                   [_FUERTE, _LLANO, _FUERTE],
+                                   [_MEDIO, _LLANO, _FUERTE]]
+
+
+def caso_raster_cortes_bajo_minimo(fallos):
+    """(R-10) Pseudocolor DISCRETE con el primer corte (1,0) por debajo del
+    minimo del raster (1,5). Hasta la v0.5.1, Break[0] = minimo > Break[1]:
+    cortes no ascendentes y celdas con el color de otra clase. Medido por
+    render, celda a celda, contra el color de QGIS. La clase vacia sigue en
+    la leyenda, como en QGIS."""
+    import shutil
+    carpeta = os.path.join(DIR_OUT, "cortes_bajo_minimo")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    os.makedirs(carpeta)
+    for ext in (".tif", ".tfw"):
+        shutil.copy(RASTER_CORTES[:-4] + ext, carpeta)
+    raster = os.path.join(carpeta, "cortes.tif")
+    shutil.copy(AUX_GDAL_CORTES, raster + ".aux.xml")
+    lyr = _salida(u"raster_cortes_bajo_minimo.lyr")
+    rc, out, err = _lanzar([os.path.join(DIR_QML, u"raster_cortes_bajo_minimo.qml"),
+                            raster, lyr])
+    capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+    if not capa.get("ok"):
+        fallos.append(u"no convirtio: %r" % capa)
+        return
+    rend = lyr_dump.dump_lyr(lyr).get("renderer") or {}
+    _igual(fallos, [c.get("label") for c in rend.get("clases", [])],
+           [u"vacia", u"llano", u"medio", u"fuerte"], u"clases de la leyenda")
+    obtenido = _colores_celdas_arcmap(lyr, _salida(u"cortes_bajo_minimo.png"))
+    for fila in range(3):
+        for col in range(3):
+            esperado = COLORES_QGIS_CORTES_BAJO_MINIMO[fila][col]
+            if max(abs(a - b) for a, b in zip(obtenido[fila][col], esperado)) > 8:
+                fallos.append(u"celda (%d, %d): QGIS %r, ArcMap %r"
+                              % (fila, col, esperado, obtenido[fila][col]))
+
+
+def _hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# Color que QGIS 3.44.15 da a cada celda de la BANDA 2 de rgb.tif con cada
+# fixture raster_banda2_* (bloque ARGB del renderer), por filas.
+COLORES_QGIS_BANDA2 = {
+    u"paletted": [[u"#984ea3", u"#e41a1c", u"#984ea3"],
+                  [u"#a65628", u"#4daf4a", u"#ff7f00"],
+                  [u"#377eb8", u"#a65628", u"#e41a1c"]],
+    u"discreto": [[u"#ffff00", u"#38a800", u"#ffff00"],
+                  [u"#e60000", u"#ffff00", u"#e60000"],
+                  [u"#38a800", u"#e60000", u"#38a800"]],
+    u"interpolado": [[u"#80007f", u"#0000ff", u"#80007f"],
+                     [u"#ff0000", u"#4000bf", u"#c0003f"],
+                     [u"#2000df", u"#ff0000", u"#0000ff"]],
+    u"gris": [[u"#808080", u"#000000", u"#808080"],
+              [u"#ffffff", u"#404040", u"#c0c0c0"],
+              [u"#202020", u"#ffffff", u"#000000"]],
+}
+
+
+def caso_raster_banda2(fallos):
+    """(R-02) Paletted, DISCRETE, INTERPOLATED y gris sobre la BANDA 2 de un
+    raster de 3 bandas. Hasta la v0.5.1 ArcMap pintaba la banda 1, sin aviso
+    (el gris si avisaba). Medido por render, celda a celda, contra QGIS; el
+    .lyr apunta a `rgb.tif\\Band_2`, no a un temporal."""
+    import arcpy
+    for nombre, esperado in sorted(COLORES_QGIS_BANDA2.items()):
+        lyr = _salida(u"raster_banda2_%s.lyr" % nombre)
+        rc, out, err = _lanzar([os.path.join(DIR_QML, u"raster_banda2_%s.qml"
+                                             % nombre), RASTER_RGB, lyr])
+        capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+        if not capa.get("ok"):
+            fallos.append(u"%s: no convirtio: %r" % (nombre, capa))
+            continue
+        fuente = arcpy.mapping.Layer(lyr).dataSource
+        if not fuente.lower().endswith(u"rgb.tif\\band_2"):
+            fallos.append(u"%s: el .lyr apunta a %s" % (nombre, fuente))
+        obtenido = _colores_celdas_arcmap(
+            lyr, _salida(u"raster_banda2_%s.png" % nombre))
+        for fila in range(3):
+            for col in range(3):
+                e = _hex_rgb(esperado[fila][col])
+                if max(abs(a - b) for a, b in zip(obtenido[fila][col], e)) > 8:
+                    fallos.append(u"%s celda (%d, %d): QGIS %r, ArcMap %r"
+                                  % (nombre, fila, col, e, obtenido[fila][col]))
+
+
+# Color que QGIS 3.44.15 da a cada celda con cada fixture de estirado (bloque
+# ARGB del renderer), por filas. None = celda que 256 niveles no reproducen:
+# cae en el tramo 0-10 de 0-1000, que ocupa 2,6 niveles (el 10, amarillo puro
+# en QGIS, cae en el nivel 2,55 y sale (199, 199, 56)); se exige el aviso.
+COLORES_QGIS_ESTIRADOS = {
+    u"raster_estirado_paradas_dentro": (RASTER_ESTIRADO, [
+        [u"#0000ff", u"#0000ff", u"#0000ff"],
+        [u"#007f80", u"#00ff00", u"#7f8000"],
+        [u"#ff0000", u"#ff0000", u"#ff0000"]]),
+    u"raster_estirado_desigual": (RASTER_ESTIRADO_DESIGUAL, [
+        [u"#0000ff", None, None],
+        [None, None, u"#ffe800"],
+        [u"#ff8100", u"#ff1a00", u"#ff0000"]]),
+}
+
+
+def caso_raster_estirados(fallos):
+    """(R-08, R-09) Estirado con las paradas dentro del rango del raster y con
+    tramos muy desiguales. Medido por render, celda a celda, contra QGIS: por
+    fuera de las paradas QGIS pinta el color del extremo, y hasta la v0.5.1
+    ArcMap estiraba las paradas sobre todo el rango (colores corridos) y el
+    `max(2, ...)` por subtramo ensanchaba los tramos finos. Lo que 256
+    niveles no pueden dar (el tramo 0-10 de 0-1000) se avisa."""
+    for nombre, (raster, esperado) in sorted(COLORES_QGIS_ESTIRADOS.items()):
+        lyr = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                raster, lyr])
+        capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+        if not capa.get("ok"):
+            fallos.append(u"%s: no convirtio: %r" % (nombre, capa))
+            continue
+        obtenido = _colores_celdas_arcmap(lyr, _salida(nombre + u".png"))
+        hay_escalon = any(c is None for fila in esperado for c in fila)
+        avisa = any(u"niveles" in a for a in capa.get("avisos", []))
+        if hay_escalon != avisa:
+            fallos.append(u"%s: aviso de tramo escalonado %s esperado: %r"
+                          % (nombre, u"" if hay_escalon else u"NO",
+                             capa.get("avisos")))
+        for fila in range(3):
+            for col in range(3):
+                if esperado[fila][col] is None:
+                    continue
+                e = _hex_rgb(esperado[fila][col])
+                if max(abs(a - b) for a, b in zip(obtenido[fila][col], e)) > 8:
+                    fallos.append(u"%s celda (%d, %d): QGIS %r, ArcMap %r"
+                                  % (nombre, fila, col, e, obtenido[fila][col]))
+
+
 def caso_raster_rgb(fallos):
     """(19) RGB (multibandcolor): bandas (tambien cambiadas), sin realce o
     estirado entre minimo y maximo por banda, en 8 y en 16 bits (ArcMap
@@ -1351,6 +1606,49 @@ def caso_categorizado_multicampo(fallos):
 
 # Batch sintetico: el .qgz lo escribio QGIS 3.44.12 con rutas RELATIVAS a los
 # datos de `tmp/regresion_qml/` (`tests/generar_fixtures_qgis.py`).
+# Color que QGIS 3.44.15 da a cada entidad de VALORES_DECIMALES en la sesion
+# en la que se clasifico (symbolForFeature; las categorias son los double de
+# «Clasificar»), igual en los cuatro fixtures. OJO: QGIS NO lo conserva al
+# recargar su propio .qml en la GDB: guarda «0.3» y «0.666666666666667» con 15
+# cifras y compara texto, asi que 0.1 + 0.2 y 2/3 se quedan sin pintar al
+# reabrir (en el Float tambien 1e-05). Se toma lo que el usuario ve al
+# convertir: todas pintadas.
+COLORES_QGIS_DECIMALES = [u"#ff7f00", u"#a65628", u"#4daf4a", u"#984ea3",
+                          u"#377eb8", u"#e41a1c"]
+
+
+def caso_categorizado_decimales(fallos):
+    """(R-01) Categorizado sobre un campo con DECIMALES (Double y Float, GDB y
+    shapefile). Hasta la v0.5.1 las clases llevaban «1.5» y ArcMap, que
+    compone el valor con la coma de es-ES («1,5»), no casaba ninguna: capa
+    invisible y sin aviso. Cada clase lleva ahora el valor como lo compone
+    ArcMap en esta maquina y, como referencia, con el otro separador."""
+    for origen, dato in ((u"gdb", FC_DECIMALES), (u"shp", SHP_DECIMALES)):
+        for campo in (u"D", u"F"):
+            que = u"%s %s" % (origen, campo)
+            lyr = _salida(u"decimales_%s_%s.lyr" % (origen, campo))
+            args = _escribir_args("args_decimales.json", {
+                "qml": os.path.join(DIR_QML, u"categorizado_decimales_%s_%s.qml"
+                                    % (origen, campo)),
+                "dato": dato, "salida": lyr})
+            if os.path.exists(lyr):
+                os.remove(lyr)
+            rc, out, err = _lanzar([u"--args-json", args])
+            datos = _json_estricto(out, fallos)
+            if not datos or not datos.get("ok"):
+                fallos.append(u"%s: no convirtio: %r / %s" % (que, datos, err[:300]))
+                continue
+            _igual(fallos, _color_por_entidad(lyr), COLORES_QGIS_DECIMALES,
+                   u"%s: color que ArcMap da a cada entidad" % que)
+            clases = (lyr_dump.dump_lyr(lyr).get("renderer") or {}).get(
+                "clases", [])
+            valores = set(c.get("valor") for c in clases)
+            for con_coma, con_punto in ((u"1,5", u"1.5"), (u"-2,75", u"-2.75")):
+                if con_coma not in valores or con_punto not in valores:
+                    fallos.append(u"%s: faltan las dos grafias de %s: %r"
+                                  % (que, con_punto, sorted(valores)))
+
+
 QGZ_BATCH = os.path.join(RAIZ, "tests", "fixtures", "batch_sintetico.qgz")
 DIR_OUT_BATCH = os.path.join(DIR_OUT, "batch")
 
@@ -1419,6 +1717,32 @@ def caso_batch_sintetico(fallos):
                [u"cero", u"dos", u"uno"], u"clases de 'Paleta'")
 
     _volcado(u"Zonas GPKG")
+
+
+QGZ_MAYUSCULAS = os.path.join(RAIZ, "tests", "fixtures", "nombres_mayusculas.qgz")
+
+
+def caso_nombres_mayusculas(fallos):
+    """(R-06) «Rios» y «RIOS» en el mismo proyecto: dos .lyr DISTINTOS.
+    Windows no distingue mayusculas; hasta la v0.5.1 `_nombre_unico` si, y
+    el segundo .lyr pisaba al primero con los dos `ok=True`."""
+    import shutil
+    salida = os.path.join(DIR_OUT, "mayusculas")
+    if os.path.isdir(salida):
+        shutil.rmtree(salida)
+    rc, out, err = _lanzar([u"--batch", QGZ_MAYUSCULAS, salida])
+    datos = _json_estricto(out, fallos)
+    if datos is None:
+        return
+    capas = datos.get("capas") or []
+    _igual(fallos, [c.get("ok") for c in capas], [True, True], u"ok de las capas")
+    rutas = [c.get("salida") or u"" for c in capas]
+    _igual(fallos, len(set(r.lower() for r in rutas)), 2,
+           u"ficheros distintos sin mirar mayusculas (%r)" % rutas)
+    _igual(fallos, len(os.listdir(salida)), 2, u".lyr en la carpeta")
+    estilos = sorted((lyr_dump.dump_lyr(r).get("renderer") or {}).get(
+        "simbolo", {}).get("estilo") for r in rutas if os.path.exists(r))
+    _igual(fallos, estilos, [u"dash", u"solid"], u"cada .lyr con su simbolo")
 
 
 # Batch con rutas absolutas a una unidad que no existe (`Q:`); QGIS lo escribio
@@ -1664,6 +1988,35 @@ def caso_modo_mxd(fallos):
     datos = _json_estricto(out, fallos) or {}
     _igual(fallos, (rc, datos.get("tipo_error")), (2, u"SalidaExiste"),
            u"no sobrescribe un .mxd existente")
+
+
+QGZ_MXD_REGLA_FALLIDA = os.path.join(RAIZ, "tests", "fixtures",
+                                     "mxd_regla_fallida.qgz")
+
+
+def caso_mxd_regla_fallida(fallos):
+    """(R-07) --mxd: una capa por reglas con una regla que no convierte
+    (`$area`) entra con la que si, y la que falta va a `omitidas` con su
+    motivo. Hasta la v0.5.1, `omitidas: []` y ningun aviso."""
+    import shutil
+    carpeta = os.path.join(DIR_OUT, "mxd_regla_fallida")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    mxd = os.path.join(carpeta, u"reglas.mxd")
+    rc, out, err = _lanzar([u"--mxd", QGZ_MXD_REGLA_FALLIDA, mxd])
+    datos = _json_estricto(out, fallos)
+    if not datos or not datos.get("ok"):
+        fallos.append(u"el modo --mxd fallo: %r / %s"
+                      % (datos, err.decode("utf-8", "replace")[:400]))
+        return
+    _igual(fallos, len(datos["verificacion"]["arbol"]), 1,
+           u"capas en el MXD (%r)" % datos["verificacion"]["arbol"])
+    omitidas = datos.get("omitidas") or []
+    _igual(fallos, [o.get("nombre") for o in omitidas],
+           [u"Zonas por reglas › Grandes"], u"omitidas")
+    if omitidas and u"000358" not in (omitidas[0].get("motivo") or u"") \
+            and u"area" not in (omitidas[0].get("motivo") or u""):
+        fallos.append(u"el motivo no dice por que: %r" % omitidas[0])
 
 
 QGZ_MXD_WMS = os.path.join(RAIZ, "tests", "fixtures", "mxd_wms.qgz")
@@ -1931,23 +2284,31 @@ CASOS = [
     ("marcador_glifo", caso_marcador_glifo),
     ("hexagono_equilatero", caso_hexagono_equilatero),
     ("categoria_oculta", caso_categoria_oculta),
+    ("categoria_oculta_con_resto", caso_categoria_oculta_con_resto),
     ("regla_desmarcada_simbolo_raro", caso_regla_desmarcada_simbolo_raro),
     ("raster_cortes_aux_gdal", caso_raster_cortes_aux_gdal),
+    ("raster_cortes_bajo_minimo", caso_raster_cortes_bajo_minimo),
+    ("raster_banda2", caso_raster_banda2),
+    ("raster_estirados", caso_raster_estirados),
     ("etiquetas", caso_etiquetas),
     ("etiquetas_degradan", caso_etiquetas_degradan),
     ("lyr_dump_lineas", caso_lyr_dump_lineas),
     ("else_dos_campos", caso_else_dos_campos),
+    ("else_nulos", caso_else_nulos),
     ("alfa_cero", caso_alfa_cero),
     ("multicapa_linea_marcador", caso_multicapa_linea_marcador),
     ("raster_rgb", caso_raster_rgb),
     ("raster_gris", caso_raster_gris),
     ("categoria_resto_nula", caso_categoria_resto_nula),
     ("categorizado_multicampo", caso_categorizado_multicampo),
+    ("categorizado_decimales", caso_categorizado_decimales),
     ("batch_sintetico", caso_batch_sintetico),
     ("batch_remap", caso_batch_remap),
+    ("nombres_mayusculas", caso_nombres_mayusculas),
     ("batch_wms", caso_batch_wms),
     ("xyz_que_es_wmts", caso_xyz_que_es_wmts),
     ("modo_mxd", caso_modo_mxd),
+    ("mxd_regla_fallida", caso_mxd_regla_fallida),
     ("mxd_agrupar_wms", caso_mxd_agrupar_wms),
     ("mxd_agrupar_wms_casos", caso_mxd_agrupar_wms_casos),
     ("args_json_plugin", caso_args_json_plugin),

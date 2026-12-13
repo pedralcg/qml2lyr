@@ -1,13 +1,16 @@
 # Despliega el plugin qml2lyr al perfil de QGIS (patron de doble copia).
 # Edita SIEMPRE en el repo (plugin\qml2lyr) y sincroniza al perfil con este script.
-# Uso:  powershell -ExecutionPolicy Bypass -File deploy.ps1 [-Profile default]
+# Uso:  powershell -ExecutionPolicy Bypass -File deploy.ps1 [-Profile default] [-Qgis 3|4]
+# -Qgis 4 despliega al perfil de QGIS 4 (QGIS4\profiles); por defecto, QGIS 3.
 param(
-    [string]$Profile = "default"
+    [string]$Profile = "default",
+    [ValidateSet("3", "4")]
+    [string]$Qgis = "3"
 )
 
 $ErrorActionPreference = "Stop"
 $origen = Join-Path $PSScriptRoot "qml2lyr"
-$destinoBase = Join-Path $env:APPDATA "QGIS\QGIS3\profiles\$Profile\python\plugins"
+$destinoBase = Join-Path $env:APPDATA "QGIS\QGIS$Qgis\profiles\$Profile\python\plugins"
 $destino = Join-Path $destinoBase "qml2lyr"
 
 if (-not (Test-Path $origen)) { throw "No existe el origen: $origen" }

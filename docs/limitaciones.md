@@ -44,8 +44,22 @@ No se convierten y así se decidió en el kickoff / ADR-001:
     programas, entidad a entidad.
   - **No resuelto**: un campo **numérico** nulo en un **shapefile** ArcMap lo lee
     como `0`, que no se puede distinguir de un 0 real: esas entidades caen en
-    «todos los demás». Tampoco se ha medido cómo escriben los dos programas un
-    número **decimal** dentro del valor compuesto.
+    «todos los demás». Un campo **decimal** dentro del valor compuesto no está
+    medido: ArcMap lo escribe con el separador decimal de la máquina y la clase
+    puede no casar (se avisa).
+- **Categorizado sobre un campo decimal** (Double o Float; desde la v0.6.0):
+  ArcMap compone el valor de cada entidad en el idioma de la máquina que
+  **dibuja** (en español, `1,5`), y QGIS guarda `1.5`. Cada clase lleva el
+  valor con coma y con punto, así que el `.lyr` casa en un ArcMap en español
+  o en inglés. Además se leen los valores del dato: en un shapefile QGIS
+  redondea a los decimales que declara el `.dbf` y ArcMap no, y los dos
+  números se agrupan en la misma clase. Hasta la v0.5.1 esas clases salían
+  **invisibles** sin aviso. Medido entidad a entidad en GDB y shapefile.
+- **Categoría desmarcada** (`render="false"`): QGIS no la dibuja. Si hay
+  «todos los demás valores», se emite con **símbolo nulo** para que ArcMap no
+  la meta en el símbolo por defecto (hasta la v0.5.1 la pintaba); si no lo
+  hay, no se emite. Su símbolo no se lee, así que uno sin equivalente no tumba
+  la capa.
 
 ## 2. Tipos de dato que el plugin rechaza (avisa y sale)
 
@@ -256,12 +270,17 @@ símbolo más fiel posible y **avisa** de la pérdida:
   `half_square`, `heart`…) se **rechaza** con mensaje explícito: no hay glifo
   verificado y no se inventa. **Sí** viaja la rotación (`angle`), con el
   sentido invertido (QGIS gira en horario y ArcMap en antihorario).
-- **Regla ELSE** de un rule-based: su def-query es «lo que no casa con
-  ninguna otra regla», una conjunción por regla con el `IS NULL` de **sus**
-  campos: `(NOT (f1) OR "A" IS NULL) AND (NOT (f2) OR "B" IS NULL)`. Medido
-  entidad a entidad contra QGIS sobre una geodatabase con nulos. Hasta la
-  v0.5.0, con reglas sobre campos distintos, una entidad con un campo nulo
-  podía caer en su regla **y** en el ELSE, y ArcMap la dibujaba dos veces.
+- **Regla ELSE** de un rule-based: su def-query es «ningún otro filtro es
+  cierto», con los nulos como en QGIS (un filtro que no se puede evaluar por
+  un nulo cuenta como no cierto). Desde la v0.6.0 se calcula sobre la
+  estructura del filtro, así que también acierta con reglas que ya casan con
+  el nulo (`"G" IS NULL OR …`), con un `OR` entre campos y con campos sin
+  comillas (`G = '1'`). Medido entidad a entidad contra QGIS sobre una
+  geodatabase con nulos. Un filtro con `coalesce`, `CASE` o paréntesis de
+  cálculo se resuelve como en la v0.5 y se **avisa**: con nulos, una entidad
+  puede salir en dos `.lyr` o en ninguno. Hasta la v0.5.0, con reglas sobre
+  campos distintos, una entidad con un campo nulo podía caer en su regla
+  **y** en el ELSE, y ArcMap la dibujaba dos veces.
 - **Visibilidad por escala de una REGLA** (`scalemindenom`/`scalemaxdenom` en un
   rule-based): se ignora y se avisa. ArcMap solo tiene escalas por capa, y la
   capa ya lleva las suyas (esas **sí** se trasladan).
@@ -279,9 +298,10 @@ símbolo más fiel posible y **avisa** de la pérdida:
 - **Gris de banda única** (`singlebandgray`, el render por defecto de un MDT o
   de una pendiente; desde la v0.5.0): estirado de negro a blanco (o de blanco a
   negro) con el mínimo y el máximo del realce de QGIS; sin realce, 0-255. Como
-  todo estirado, ArcMap lo reparte sobre el mínimo y el máximo del **dataset**:
-  si QGIS usa el corte acumulado 2-98 % (su valor por defecto) los grises no
-  coinciden y se avisa. Con los realces que recortan, QGIS deja transparente lo
+  todo estirado, la rampa se construye sobre el mínimo y el máximo del
+  **dataset**, con el negro y el blanco planos por fuera del realce, como los
+  pinta QGIS (desde la v0.6.0; medido en el pseudocolor, ver «Estirado»).
+  Con los realces que recortan, QGIS deja transparente lo
   que cae fuera del rango y ArcMap lo pinta en negro o blanco: se avisa. Medido
   por render, celda a celda contra QGIS: ±4 niveles.
 - **Sombreado** (`hillshade`): se rechaza. ArcMap 10.5 no tiene un render de
@@ -310,14 +330,24 @@ símbolo más fiel posible y **avisa** de la pérdida:
   (verificado por render el 2026-09-20). No hay nada que emitir; se documenta
   para que no se confunda con un fallo de conversión.
 - **Banda alfa** del ráster: ArcMap no la aplica (se avisa).
+- **Banda** de un paletado, pseudocolor o gris (desde la v0.6.0): la capa de
+  ArcMap apunta a esa banda del ráster (`ráster.tif\Band_2`), como cuando se
+  añade una banda desde el catálogo de ArcMap. Hasta la v0.5.1 se pintaba la
+  banda 1 sin aviso. Medido por render en los cuatro, celda a celda.
 - **Shader con `clip` activo**: ArcMap no recorta igual (se avisa).
-- **Estirado (INTERPOLATED)**: usa el min/max del **dataset**, no el rango de la
-  clasificación QGIS. Si difieren, la leyenda cambiaría de reparto → se **avisa**
-  para que el usuario lo sepa (no se falsea en silencio).
+- **Estirado (INTERPOLATED)**: ArcMap estira la rampa sobre el mínimo y el
+  máximo del **dataset** en 256 niveles. Desde la v0.6.0 la rampa se construye
+  sobre ese rango con el color que QGIS da a cada valor, incluido el color
+  del extremo por fuera de las paradas, así que coincide aunque la
+  clasificación de QGIS no coincida con el ráster. Medido por render, celda a
+  celda (±4 niveles). Hasta la v0.5.1 los colores salían corridos (solo se
+  avisaba), y los tramos de la rampa ocupaban todos lo mismo fuera cual fuera
+  su ancho. **No se reproduce** un degradado que ocupe menos de 3 de los 256
+  niveles (p. ej. paradas en 0, 10 y 1000): sale escalonado y se **avisa**.
   **Color entre paradas**: QGIS interpola en RGB y ArcObjects no tiene ese
-  algoritmo. Desde la v0.5.0 cada tramo se parte en 32 subtramos con los
-  extremos calculados en RGB. Hasta entonces se usaba en silencio el algoritmo
-  LabLCh, y un gris medio de QGIS (128) salía 99 en ArcMap.
+  algoritmo; la rampa son 256 tramos cortos con los extremos calculados en RGB.
+  Hasta la v0.5.0 se usaba en silencio el algoritmo LabLCh, y un gris medio de
+  QGIS (128) salía 99 en ArcMap.
 - **Ocultación por combinación RGB**: ArcMap no la soporta (se avisa).
 
 ## 4. Datos malformados (se saltan, no se inventan)

@@ -200,6 +200,20 @@ es un WMTS contra la URL base.
   arcpy lee el texto vacío como `' '` (un espacio) y el numérico vacío como `0`;
   QGIS lee los dos como NULL. `SymbolByFeature` no casa nada sin
   `PrepareFilter` antes: la regresión lo usa en `_color_por_entidad`.
+- **Categorizado sobre un campo DECIMAL** (medido 2026-12-13, `SymbolByFeature`):
+  ArcMap compone el valor de cada entidad **en el locale de la máquina que
+  dibuja** — Double con 15 cifras, Float con 7, exponente `E+NN` y la coma de
+  es-ES (`0,3`, `0,666666666666667`, `1,234568E+07`, `0,00001`) — y busca la
+  clase por ese texto. Es la conversión COM de VARIANT a texto: el emisor la
+  pide a `oleaut32.VarBstrFromR8/R4` (`emisor._texto_variant`) en el locale de
+  la máquina, es-ES y en-US, y emite una grafía como valor y las otras como
+  `AddReferenceValue`. Hasta la v0.5.1 la clase `1.5` no casaba: invisible.
+  **QGIS y ArcMap no leen el mismo número de un `.dbf`**: OGR redondea a los
+  decimales del campo (`F 19,11`: QGIS ve `0.66666666667`, ArcMap
+  `0.666666666667`), así que el emisor lee los valores del dato
+  (`_valores_del_dato`) y añade como referencia los que difieren del de QGIS
+  solo por redondeo (relativo 1e-9). QGIS tampoco casa del todo consigo mismo:
+  al recargar su `.qml` en una GDB, `0.1+0.2` no casa con `"0.3"`.
 - **Trazo discontinuo con ancho ≥ 2 pt: ArcMap lo dibuja CONTINUO** (medido por
   render). El patrón de `esriSimpleLineStyle` está en unidades de dispositivo y
   lo tapa el grosor de la pluma. Se emite el estilo pedido y **se avisa**.
@@ -210,7 +224,9 @@ es un WMTS contra la URL base.
   salta. Con un **punto** en el nombre de la tabla tampoco (arcpy lo toma por
   separador de esquema y culpa al dataset): se detecta antes y se avisa. La
   resolución vive en `parser_qgis.ruta_dataset` (batch) y en
-  `Qml2LyrPlugin._resolver_dato` (plugin) — son dos porque son dos runtimes.
+  `plugin/qml2lyr/datos.py` (plugin, sin QGIS) — son dos porque son dos runtimes;
+  `tests/test_plugin_datos.py` comprueba caso a caso que aceptan y rechazan lo
+  mismo (la guarda del punto estuvo solo en el motor hasta la v0.6.0).
 - **`ILayer.MinimumScale`/`MaximumScale` y el `Angle` del marcador sobreviven al
   `.lyr`.** Las escalas usan la MISMA convención que QGIS (denominadores, 0 = sin
   límite): `minScale` → `MinimumScale`, `maxScale` → `MaximumScale`.
@@ -271,22 +287,37 @@ es un WMTS contra la URL base.
 - **Estirado INTERPOLATED**: `IMultiPartColorRamp` exige fijar su `Size` total
   ANTES de `CreateRamp()`; si no, el estirado renderiza gris. Leer color por
   `IColor.RGB` (BGR empaquetado): el QI a `IRgbColor` aquí es poco fiable.
-- **Estirado, rango**: usa el min/max del DATASET, no el de la clasificación QGIS.
-  `emitir()` compara ambos y AVISA si difieren.
-- **Estirado, color entre paradas** (medido por render, 2026-11-27): QGIS
-  interpola en RGB y ArcObjects NO tiene ese algoritmo (`esriColorRampAlgorithm`
-  = HSV 0, CIELab 1, LabLCh 2; **`esriLinearAlgorithm` no existe**). Hasta la
-  v0.5.0 un `getattr(D, "esriLinearAlgorithm", 2)` caía en silencio en LabLCh y
-  un gris 128 salía 99. `_rampa_multiparte` parte cada tramo en
-  `_SUBTRAMOS_RAMPA` (32) con los extremos en RGB y algoritmo HSV explícito.
-  Residuo: ±4 niveles, el muestreo de ArcMap (no baja con más subtramos, y con
-  128 el blanco puro sale 252).
-- **ELSE de un rule-based**: conjunción por regla, cada una con el `IS NULL` de
-  SUS campos: `(NOT ((f1)) OR "A" IS NULL) AND (NOT ((f2)) OR "B" IS NULL)`. La
-  forma `NOT (f1 OR f2) OR "A" IS NULL OR "B" IS NULL` (hasta la v0.5.0) metía
-  en el ELSE entidades que casaban con otra regla. Para saber qué regla da QGIS
-  a cada entidad, **`legendKeysForFeature`**: `symbolsForFeature` devuelve el
-  símbolo del ELSE en TODAS las entidades.
+- **Estirado, rango**: ArcMap estira la rampa ENTERA sobre el min/max del
+  DATASET (de la banda que pinta) en 256 niveles. QGIS colorea por los valores
+  absolutos de las paradas y, por fuera, con el color de la parada del extremo
+  (`shade` sin `clip`). La rampa se construye sobre el rango del raster con el
+  color de QGIS en cada valor (`emisor._color_qgis`): así se reproduce aunque
+  la clasificación no coincida con el raster (hasta la v0.5.1 solo se avisaba,
+  y los colores salían corridos: R-08).
+- **Estirado, `MultiPartColorRamp`** (medido por render, 2026-12-13): **reparte
+  el rango en partes IGUALES por subrampa e ignora el `Size` de cada una.** La
+  rampa son 256 partes iguales en valor (`_rampa_multiparte`). Hasta la v0.5.1
+  cada tramo entre paradas llevaba 32 subrampas: todos los tramos ocupaban lo
+  mismo fuera cual fuera su ancho (paradas 20/50/80 sobre 0-100 caían en
+  25/50/75; un tramo 0-10 de 0-1000, en la mitad de la rampa: R-09).
+  Un tramo con degradado que ocupe menos de 3 de los 256 niveles no se puede
+  reproducir: se avisa. El color, de QGIS en RGB lineal y por parte en HSV
+  (ArcObjects no tiene RGB lineal; `esriLinearAlgorithm` no existe y hasta la
+  v0.5.0 caía en LabLCh: un gris 128 salía 99). Residuo: ±4 niveles.
+- **ELSE de un rule-based** = «ningún filtro es CIERTO» (en QGIS un filtro
+  desconocido por un nulo cuenta como no cierto). En SQL es `f IS NOT TRUE`,
+  que ArcGIS no tiene: `parser_qgis._arbol_filtro` parte el filtro en átomos
+  (comparaciones, desconocidas si y solo si un campo suyo es nulo; o
+  `IS [NOT] NULL`, de dos valores) y `_no_verdad`/`_no_falso` lo reescriben
+  sin desconocidos. ELSE = `(_no_verdad(f1)) AND (_no_verdad(f2))`. Para una
+  comparación suelta da `NOT (f) OR "A" IS NULL`, la fórmula de la v0.5.0, que
+  fallaba con `"G" IS NULL OR …`, con un `OR` entre campos (la entidad salía en
+  su regla y en el ELSE) y con campos sin comillas (`G = '1'`: los nulos en
+  ningún `.lyr`). Medido en GDB, R-04/R-05; en shapefile no se ve porque arcpy
+  lee el vacío como `' '`. Lo que no se sabe analizar (COALESCE, CASE, un
+  paréntesis de expresión) usa la fórmula vieja con aviso. Para saber qué regla
+  da QGIS a cada entidad, **`legendKeysForFeature`**: `symbolsForFeature`
+  devuelve el símbolo del ELSE en TODAS las entidades.
 - **Alfa 0 vectorial** = invisible, no "transparencia parcial": contorno/línea
   → `style="no"`, trama Qt → hueco, relleno de marcador → `rgb=None` (el emisor
   lo pinta `NullColor` con `_color_o_nulo`, solo en marcadores: en el resto un
@@ -420,6 +451,12 @@ es un WMTS contra la URL base.
   fixtures. Es lo que corre el CI. El CI comprueba además que `parser_qgis`
   **importa en Python 3** (`python -W error`): nada de literales `ur""`, y las
   barras de las regex escapadas (`u"\\s"`).
+- **`tests/test_plugin_informe.py`** y **`tests/test_plugin_datos.py`** — py3 sin
+  QGIS (CI `plugin (py3)`): el informe del `.mxd` y la resolución del dato.
+- **QGIS 4**: `metadata.txt` declara `qgisMaximumVersion=4.99` (sin ella el máximo
+  implícito es 3.99 y QGIS 4 no carga el plugin). `deploy.ps1 -Qgis 4` despliega
+  al perfil `QGIS4`. Medido el 2026-12-13 en QGIS 4.0.0 / Qt 6.8.1 sin interfaz:
+  `run()` (vectorial con def-query, ráster) y `exportar_mxd` con capa real.
 - **`run_regresion_qml.py`** — la cadena entera con ArcGIS 10.5: lanza `emisor.py`
   como **subproceso de verdad** en sus modos (`--args-json`, posicional y
   `--batch`) y comprueba cada `.lyr` con `lyr_dump`. Datos sintéticos con arcpy

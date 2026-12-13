@@ -377,6 +377,126 @@ def _angulo_arcmap(angulo_qgis):
     return (-float(angulo_qgis)) % 360.0
 
 
+# Locales con los que se escribe cada valor decimal: el de la maquina primero
+# (el que ArcMap compone aqui), y despues los dos separadores que existen,
+# coma (es-ES) y punto (en-US), para que el .lyr case en cualquier ArcMap.
+_LCID_USUARIO, _LCID_ES, _LCID_EN = 0x0400, 0x0C0A, 0x0409
+
+
+def _texto_variant(numero, simple, lcid):
+    """Texto que da COM a un numero, como lo compone ArcMap para casarlo
+    con el valor de una clase de un UniqueValueRenderer.
+
+    Medido el 2026-12-13 (`SymbolByFeature`, GDB y shapefile, es-ES): ArcMap
+    escribe un Double con 15 cifras y uno Float con 7, con el separador
+    decimal del locale y el exponente en mayuscula («0,3», «0,666666666666667»,
+    «1,234568E+07», «0,00001»). Es la conversion de VARIANT a texto de
+    `oleaut32` (`VarBstrFromR8`/`VarBstrFromR4`): reproduce las 30 grafias
+    medidas, incluida «0,00001», que ningun formato de Python daba."""
+    import ctypes
+    from ctypes import wintypes
+    oa = ctypes.windll.oleaut32
+    funcion = oa.VarBstrFromR4 if simple else oa.VarBstrFromR8
+    funcion.argtypes = [ctypes.c_float if simple else ctypes.c_double,
+                        wintypes.DWORD, wintypes.ULONG,
+                        ctypes.POINTER(ctypes.c_void_p)]
+    oa.SysFreeString.argtypes = [ctypes.c_void_p]
+    bstr = ctypes.c_void_p()
+    hr = funcion(numero, lcid, 0, ctypes.byref(bstr))
+    if hr != 0:
+        raise SimbologiaNoSoportada(
+            u"no se pudo escribir %r como texto de ArcMap (HRESULT %#x)"
+            % (numero, hr & 0xFFFFFFFF))
+    try:
+        return ctypes.wstring_at(bstr.value)
+    finally:
+        oa.SysFreeString(bstr)
+
+
+def _valores_del_dato(ruta_dato, campo, avisos):
+    """Valores distintos (float) de un campo del dato, o None si no se leen.
+
+    Hacen falta porque QGIS y ArcMap no siempre LEEN el mismo numero: en un
+    shapefile, OGR redondea a los decimales que declara el .dbf (`F 19,11`
+    guarda «6.66666666667e-001» y QGIS ve 0.66666666667) y ArcMap lee el
+    texto entero (0.666666666667). Medido el 2026-12-13."""
+    import arcpy
+    try:
+        with arcpy.da.SearchCursor(ruta_dato, [campo]) as cursor:
+            return set(fila[0] for fila in cursor if fila[0] is not None)
+    except Exception as e:
+        avisos.append(u"no se pudieron leer los valores del campo '%s' (%s): "
+                      u"una clase cuyo valor redondee distinto en QGIS y en "
+                      u"ArcMap puede no casar" % (campo, _texto_error(e)))
+        return None
+
+
+def _clases_numericas(renderer_modelo, tipo_campo, avisos, valores_dato=None):
+    """Valores de las clases de un categorizado sobre un campo DECIMAL ->
+    el texto con el que ArcMap compone el valor de la entidad.
+
+    QGIS escribe «1.5»; ArcMap compone el valor de cada entidad en el locale
+    de la maquina que DIBUJA (es-ES: «1,5») y busca la clase por ese texto.
+    Hasta la v0.5.1 la clase «1.5» no casaba con nada y salia invisible, sin
+    aviso (revision 2026-12-09, R-01). Cada clase lleva ahora su valor en el
+    locale de esta maquina y, como referencia (`AddReferenceValue`), en el
+    otro separador: el .lyr casa tambien abierto en un ArcMap en ingles.
+    `tipo_campo`: "Double" o "Single" (Float: 7 cifras, no 15).
+
+    `valores_dato` (los del campo, `_valores_del_dato`): los que solo difieren
+    del de la clase por redondeo (relativo 1e-9) entran tambien como
+    referencia, con su grafia de ArcMap."""
+    simple = tipo_campo == u"Single"
+    vistos = set()
+    clases = []
+    for clase in renderer_modelo.clases:
+        try:
+            numero = float(clase.valor)
+        except (TypeError, ValueError):
+            avisos.append(u"categoria '%s' sobre el campo decimal '%s' no es "
+                          u"un numero: no casara con ninguna entidad en "
+                          u"ArcMap" % (clase.valor, renderer_modelo.campos[0]))
+            clases.append(clase)
+            continue
+        tolerancia = 1e-9 * max(1.0, abs(numero))
+        cercanos = sorted(v for v in (valores_dato or ())
+                          if v != numero and abs(v - numero) <= tolerancia)
+        grafias = []
+        for valor in [numero] + cercanos:
+            for lcid in (_LCID_USUARIO, _LCID_ES, _LCID_EN):
+                texto = _texto_variant(valor, simple, lcid)
+                if texto not in grafias:
+                    grafias.append(texto)
+        if grafias[0] in vistos:
+            avisos.append(u"categorias '%s' y otra anterior son el mismo valor "
+                          u"para ArcMap (%s, con %d cifras): se emite solo la "
+                          u"primera" % (clase.valor, grafias[0],
+                                        7 if simple else 15))
+            continue
+        grafias = [grafias[0]] + [g for g in grafias[1:] if g not in vistos]
+        vistos.update(grafias)
+        clase.valor = grafias[0]
+        clase.variantes = list(clase.variantes) + grafias[1:]
+        clases.append(clase)
+    renderer_modelo.clases = clases
+
+
+def _tipo_de_campo(layer, campo):
+    """Tipo de un campo de la capa ("Double", "Single", ...) o None."""
+    _, CA = _mods()
+    import comtypes.gen.esriGeoDatabase as G
+    fc = _qi_exig(layer, CA.IFeatureLayer).FeatureClass
+    i = fc.FindField(campo)
+    if i < 0:
+        return None
+    tipo = fc.Fields.Field[i].Type
+    if tipo == G.esriFieldTypeDouble:
+        return u"Double"
+    if tipo == G.esriFieldTypeSingle:
+        return u"Single"
+    return None
+
+
 def _renderer(renderer_modelo):
     _, CA = _mods()
 
@@ -428,7 +548,8 @@ def _renderer(renderer_modelo):
         u"renderer %s sin emisor" % type(renderer_modelo).__name__)
 
 
-def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None):
+def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None,
+                     rango=None):
     """Renderer raster del modelo -> IRasterRenderer ya enganchado al raster.
 
     `minimo`: minimo del raster, para el Break[0] del clasificado."""
@@ -471,7 +592,12 @@ def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None):
         # mismo render con y sin histograma).
         if minimo is None:
             raise RuntimeError(u"sin minimo del raster para el primer corte")
-        ccr.Break[0] = minimo
+        # Si el primer techo de QGIS queda POR DEBAJO del minimo, esa clase
+        # no tiene celdas, pero Break[0] = minimo > Break[1] deja los cortes
+        # sin ascender y ArcMap pinta celdas con el color de otra clase
+        # (medido por render, R-10). Con Break[0] en el techo, la clase queda
+        # vacia (como en QGIS) y sigue en la leyenda.
+        ccr.Break[0] = min(minimo, float(renderer_modelo.clases[0].superior))
         for i, clase in enumerate(renderer_modelo.clases):
             ccr.Break[i + 1] = float(clase.superior)
         rr.Update()
@@ -484,7 +610,8 @@ def _renderer_raster(renderer_modelo, raster, minimo=None, avisos=None):
         return rr
 
     if isinstance(renderer_modelo, RendererRasterEstirado):
-        return _renderer_estirado(renderer_modelo, raster)
+        return _renderer_estirado(renderer_modelo, raster, rango,
+                                  avisos if avisos is not None else [])
 
     if isinstance(renderer_modelo, RendererRasterRGB):
         return _renderer_rgb(renderer_modelo, raster,
@@ -576,66 +703,71 @@ def _renderer_rgb(renderer_modelo, raster, avisos):
     return rr
 
 
-#: Subtramos por tramo de la rampa: ver `_rampa_multiparte`.
-_SUBTRAMOS_RAMPA = 32
-
-
-def _subdividir_paradas(paradas, n):
-    """Parte cada tramo entre paradas en `n` subtramos con los extremos
-    interpolados LINEALMENTE EN RGB, que es como interpola QGIS."""
-    from modelo import ParadaColor
-    fuera = [paradas[0]]
+def _color_qgis(paradas, valor):
+    """Color que da QGIS a `valor` con una rampa INTERPOLATED: lineal EN RGB
+    entre paradas y, por fuera, el color de la parada del extremo
+    (`QgsColorRampShader::shade` sin `clip`; medido por render, R-08)."""
+    if valor <= paradas[0].valor:
+        return paradas[0].rgb
+    if valor >= paradas[-1].valor:
+        return paradas[-1].rgb
     for a, b in zip(paradas, paradas[1:]):
-        for k in range(1, n + 1):
-            t = float(k) / n
-            fuera.append(ParadaColor(
-                a.valor + (b.valor - a.valor) * t,
-                tuple(int(round(ca + (cb - ca) * t))
-                      for ca, cb in zip(a.rgb, b.rgb))))
-    return fuera
+        if a.valor <= valor <= b.valor:
+            t = (valor - a.valor) / float(b.valor - a.valor) \
+                if b.valor > a.valor else 1.0
+            return tuple(int(round(ca + (cb - ca) * t))
+                         for ca, cb in zip(a.rgb, b.rgb))
+    return paradas[-1].rgb
 
 
-def _rampa_multiparte(paradas, minimo, maximo, resolucion=4096):
-    """Paradas de color de QGIS -> IColorRamp multiparte para el estirado.
+def _rampa_multiparte(paradas, minimo, maximo, partes=None):
+    """Paradas de QGIS -> IColorRamp multiparte que ArcMap estira entera
+    sobre [minimo, maximo] (el min/max del raster).
 
-    QGIS interpola el color LINEALMENTE EN RGB, y ArcObjects no tiene ese
-    algoritmo: solo HSV, CIELab y LabLCh. Hasta la v0.5.0 se pedia un
-    `esriLinearAlgorithm` que no existe y `getattr(..., 2)` caia en silencio
-    en LabLCh: un gris 128 de QGIS salia 99 en ArcMap (medido por render el
-    2026-11-27, renderer singlebandgray). Ahora cada tramo se parte en
-    `_SUBTRAMOS_RAMPA` subtramos con los extremos interpolados en RGB; dentro
-    de un subtramo tan corto el algoritmo de ArcObjects (HSV) ya no se
-    separa de la recta en mas de un nivel.
+    La rampa son `partes` tramos IGUALES en valor, cada uno del color que da
+    QGIS en un extremo (`_color_qgis`: RGB lineal y, fuera de las paradas,
+    el color del extremo) al del otro. Medido por render el 2026-12-13:
+    **`MultiPartColorRamp` reparte el rango en partes iguales por subrampa e
+    ignora el `Size` de cada una.** Hasta la v0.5.1 cada tramo entre paradas
+    llevaba 32 subrampas, asi que todos los tramos ocupaban lo mismo
+    cualquiera que fuera su ancho (paradas 20/50/80 sobre 0-100 caian en
+    25/50/75; un tramo 0-10 de 0-1000 ocupaba la mitad de la rampa), y la
+    rampa se ponia sobre la clasificacion de QGIS y no sobre el raster (R-08,
+    R-09). Con `_NIVELES_ESTIRADO` partes, una por nivel del estirado.
 
-    Cada subtramo lleva tantos colores como su fraccion del rango total (asi
-    los tramos desiguales reparten bien). El estirado luego muestrea esta
-    rampa sobre [minimo, maximo].
-    """
+    Cada parte es tan corta que el algoritmo de ArcObjects (HSV: no tiene el
+    RGB lineal de QGIS, y `esriLinearAlgorithm` no existe) no se separa de la
+    recta: hasta la v0.5.0 se caia en LabLCh y un gris 128 salia 99."""
     D, _ = _mods()
-    algoritmo = D.esriHSVAlgorithm
-    paradas = _subdividir_paradas(paradas, _SUBTRAMOS_RAMPA)
+    partes = partes or _NIVELES_ESTIRADO
+    valores = [minimo + (maximo - minimo) * k / float(partes)
+               for k in range(partes + 1)]
+    colores = [_color_qgis(paradas, v) for v in valores]
     multi = _nobj(D.MultiPartColorRamp, D.IMultiPartColorRamp)
-    ancho_total = float(maximo - minimo)
     total = 0
-    for anterior, siguiente in zip(paradas, paradas[1:]):
+    for desde, hasta in zip(colores, colores[1:]):
         seg = _nobj(D.AlgorithmicColorRamp, D.IAlgorithmicColorRamp)
-        seg.Algorithm = algoritmo
-        seg.FromColor = _color(anterior.rgb)
-        seg.ToColor = _color(siguiente.rgb)
-        frac = (siguiente.valor - anterior.valor) / ancho_total if ancho_total else 0
-        seg.Size = max(2, int(round(resolucion * frac)))
+        seg.Algorithm = D.esriHSVAlgorithm
+        seg.FromColor = _color(desde)
+        seg.ToColor = _color(hasta)
+        seg.Size = 4
         if seg.CreateRamp() is False:
             raise SimbologiaNoSoportada(u"no se pudo crear el tramo de rampa")
         total += seg.Size
         multi.AddRamp(_qi_exig(seg, D.IColorRamp))
     # GOTCHA: hay que fijar el Size total del multiparte ANTES de su CreateRamp;
     # si no, queda en Size 0, CreateRamp lanza E_FAIL y el estirado renderiza
-    # gris. Con Size fijado, el multiparte reparte los colores por sus tramos y
-    # reproduce las paradas de QGIS. (Verificado 2026-07-16 muestreando Color[i].)
+    # gris. (Verificado 2026-07-16 muestreando Color[i].)
     multi.Size = total
     if multi.CreateRamp() is False:
         raise SimbologiaNoSoportada(u"no se pudo crear la rampa multiparte")
     return _qi_exig(multi, D.IColorRamp)
+
+
+#: Niveles en que el estirado de ArcMap reparte el rango del raster: un tramo
+#: de la rampa que ocupe menos de `_NIVELES_MINIMOS` sale escalonado.
+_NIVELES_ESTIRADO = 256
+_NIVELES_MINIMOS = 3
 
 
 def _prop_raster(arcpy, ruta_dato, propiedad):
@@ -652,28 +784,39 @@ def _prop_raster(arcpy, ruta_dato, propiedad):
         return None
 
 
-def _renderer_estirado(renderer_modelo, raster):
+def _renderer_estirado(renderer_modelo, raster, rango=None, avisos=None):
     """RendererRasterEstirado -> IRasterStretchColorRampRenderer.
 
-    El estirado usa el min/max del DATASET (StretchType MinimumMaximum). Cuando
-    coincide con el rango de la clasificacion QGIS (lo normal: el raster se creo
-    con ese rango) el reparto de color es identico. Cuando difieren, ArcMap
-    estira sobre el rango del dataset; emitir() lo detecta y lo AVISA (aqui no se
-    puede: esta funcion no ve la lista de avisos). Forzar el rango QGIS exigiria
-    una RasterStatistics custom que este build de ArcObjects no expone limpiamente.
-    """
+    ArcMap estira la rampa sobre el min/max del DATASET (`rango`, StretchType
+    MinimumMaximum) en `_NIVELES_ESTIRADO` niveles; la rampa se construye
+    sobre ese rango con el color de QGIS en cada valor. Sin `rango` (no se
+    pudo leer), sobre la clasificacion de QGIS, y emitir() ya lo ha avisado.
+    Un tramo con degradado que ocupe menos de `_NIVELES_MINIMOS` niveles no
+    se puede reproducir: se avisa (R-09)."""
     _, CA = _mods()
-    D, _ = _mods()
     m = renderer_modelo
+    minimo, maximo = rango if rango is not None else (m.minimo, m.maximo)
+    if maximo <= minimo:
+        maximo = minimo + 1.0  # raster constante: cualquier ancho vale
+    if avisos is not None:
+        for a, b in zip(m.paradas, m.paradas[1:]):
+            lo, hi = max(a.valor, minimo), min(b.valor, maximo)
+            niveles = _NIVELES_ESTIRADO * (hi - lo) / (maximo - minimo)
+            if hi > lo and a.rgb != b.rgb and niveles < _NIVELES_MINIMOS:
+                avisos.append(
+                    u"el tramo %g-%g de la rampa ocupa %.1f de los %d niveles "
+                    u"en que ArcMap reparte el raster (%g-%g): su degradado "
+                    u"sale escalonado" % (a.valor, b.valor, niveles,
+                                          _NIVELES_ESTIRADO, minimo, maximo))
     rsr = _nobj(CA.RasterStretchColorRampRenderer,
                 CA.IRasterStretchColorRampRenderer)
     rr = _qi_exig(rsr, CA.IRasterRenderer)
     rr.Raster = raster
     rr.Update()
     rsr.BandIndex = 0
-    rsr.ColorRamp = _rampa_multiparte(m.paradas, m.minimo, m.maximo)
-    rsr.LabelLow = u"%g" % m.minimo
-    rsr.LabelHigh = u"%g" % m.maximo
+    rsr.ColorRamp = _rampa_multiparte(m.paradas, minimo, maximo)
+    rsr.LabelLow = u"%g" % minimo
+    rsr.LabelHigh = u"%g" % maximo
     est = _qi_exig(rsr, CA.IRasterStretch)
     est.StretchType = CA.esriRasterStretch_MinimumMaximum
     rr.Update()
@@ -891,6 +1034,26 @@ def _guardar_capa_servicio(capa_estilo, capa, ruta_lyr_salida):
     return ruta_lyr_salida
 
 
+def _apuntar_a_banda(rl, banda):
+    """La capa raster pasa a ser SOLO la banda `banda` (desde 1) del dataset.
+
+    Los renderers de valores unicos y de clases de ArcObjects pintan la banda
+    1 y no tienen como elegir otra (el estirado si, `BandIndex`, pero se trata
+    igual). Una banda de un dataset es a su vez un `IRasterDataset`: con
+    `CreateFromDataset` la capa queda sobre `<raster>\\Band_N`, que es lo que
+    hace ArcMap al anyadir una banda desde el catalogo, y el .lyr la guarda
+    asi. `MakeRasterLayer` con `band_index` o sobre `Band_N` NO vale: deja
+    la capa sobre un .afr temporal de %TEMP% (medido 2026-12-13)."""
+    import comtypes.gen.esriDataSourcesRaster as DSR
+    import comtypes.gen.esriGeoDatabase as G
+    bandas = _qi_exig(rl.Raster, DSR.IRasterBandCollection)
+    if banda > bandas.Count:
+        raise SimbologiaNoSoportada(
+            u"el estilo pinta la banda %d y el raster tiene %d"
+            % (banda, bandas.Count))
+    rl.CreateFromDataset(_qi_exig(bandas.Item(banda - 1), G.IRasterDataset))
+
+
 def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     """Genera un .lyr desde una CapaEstilo del modelo.
 
@@ -907,6 +1070,16 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     _, CA = _mods()
 
     es_raster = isinstance(capa_estilo.renderer, _RENDERERS_RASTER)
+    # Banda que pinta un renderer de una banda (R-02). Las estadisticas se
+    # piden a `<raster>\Band_N`, que arcpy abre sin crear nada; la capa se
+    # cambia a esa banda despues, con ArcObjects (`_apuntar_a_banda`).
+    banda = getattr(capa_estilo.renderer, "banda", 1)
+    ruta_banda = ruta_dato if banda == 1 else u"%s\\Band_%d" % (ruta_dato,
+                                                                 banda)
+    if banda != 1 and not arcpy.Exists(ruta_banda):
+        raise SimbologiaNoSoportada(
+            u"el estilo pinta la banda %d y el raster %s no la tiene"
+            % (banda, ruta_dato))
     if isinstance(capa_estilo.renderer,
                   (RendererRasterCortes, RendererRasterEstirado)):
         # Ambos leen el min/max del raster: el clasificado para colocar Break[0]
@@ -916,28 +1089,28 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         # cada pasada; en una carpeta sincronizada eso dispara un resync inutil.
         with _paso(u"estadisticas del raster"):
             try:
-                arcpy.GetRasterProperties_management(ruta_dato, "MINIMUM")
+                arcpy.GetRasterProperties_management(ruta_banda, "MINIMUM")
             except Exception:
                 arcpy.CalculateStatistics_management(ruta_dato)
 
+    rango = None
     if isinstance(capa_estilo.renderer, RendererRasterEstirado):
-        # El estirado usa el min/max del DATASET (StretchType MinimumMaximum).
-        # Si difiere del rango de la clasificacion QGIS, ArcMap reparte el color
-        # sobre otro rango -> los colores no coinciden con QGIS y la leyenda
-        # (LabelLow/High, que si llevan el rango QGIS) mentiria. NO se degrada en
-        # silencio: se avisa. (Forzar el rango QGIS exigiria una RasterStatistics
-        # custom que este build de ArcObjects no expone limpiamente.)
-        m = capa_estilo.renderer
-        d_min = _prop_raster(arcpy, ruta_dato, "MINIMUM")
-        d_max = _prop_raster(arcpy, ruta_dato, "MAXIMUM")
-        if d_min is not None and d_max is not None:
-            tol = 1e-6 * max(1.0, abs(m.minimo), abs(m.maximo))
-            if abs(d_min - m.minimo) > tol or abs(d_max - m.maximo) > tol:
-                capa_estilo.avisos.append(
-                    u"el rango de la clasificacion QGIS (%g..%g) no coincide con "
-                    u"el del raster (%g..%g): ArcMap estira el color sobre el "
-                    u"rango del raster, asi que los colores diferiran de QGIS"
-                    % (m.minimo, m.maximo, d_min, d_max))
+        # ArcMap estira la rampa sobre el min/max del DATASET (StretchType
+        # MinimumMaximum), no sobre la clasificacion de QGIS: la rampa se
+        # construye sobre ese rango con el color que QGIS da a cada valor
+        # (`_rampa_multiparte`). Hasta la v0.5.1 se construia sobre la
+        # clasificacion y, si no coincidia, solo se avisaba (R-08).
+        d_min = _prop_raster(arcpy, ruta_banda, "MINIMUM")
+        d_max = _prop_raster(arcpy, ruta_banda, "MAXIMUM")
+        if d_min is None or d_max is None:
+            m = capa_estilo.renderer
+            capa_estilo.avisos.append(
+                u"no se pudo leer el minimo y el maximo del raster: la rampa "
+                u"se reparte sobre la clasificacion de QGIS (%g..%g) y, si el "
+                u"raster tiene otro rango, los colores diferiran"
+                % (m.minimo, m.maximo))
+        else:
+            rango = (d_min, d_max)
 
     if not os.path.isdir(dir_tmp):
         os.makedirs(dir_tmp)
@@ -969,16 +1142,37 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         layer.Name = capa_estilo.nombre
     if es_raster:
         rl = _qi_exig(layer, CA.IRasterLayer)
+        if banda != 1:
+            with _paso(u"apuntar la capa a la banda %d" % banda):
+                _apuntar_a_banda(rl, banda)
+            if capa_estilo.nombre:
+                layer.Name = capa_estilo.nombre
         minimo = None
         if isinstance(capa_estilo.renderer, RendererRasterCortes):
-            minimo = _prop_raster(arcpy, ruta_dato, "MINIMUM")
+            minimo = _prop_raster(arcpy, ruta_banda, "MINIMUM")
         with _paso(u"renderer %s del raster"
                    % type(capa_estilo.renderer).__name__):
             rl.Renderer = _renderer_raster(capa_estilo.renderer, rl.Raster,
-                                           minimo, capa_estilo.avisos)
+                                           minimo, capa_estilo.avisos,
+                                           rango)
     else:
-        _qi_exig(layer, CA.IGeoFeatureLayer).Renderer = _renderer(
-            capa_estilo.renderer)
+        rend = capa_estilo.renderer
+        if isinstance(rend, RendererValoresUnicos):
+            decimales = [c for c in rend.campos
+                         if _tipo_de_campo(layer, c) is not None]
+            if decimales and len(rend.campos) == 1:
+                _clases_numericas(
+                    rend, _tipo_de_campo(layer, decimales[0]),
+                    capa_estilo.avisos,
+                    _valores_del_dato(ruta_dato, decimales[0],
+                                      capa_estilo.avisos))
+            elif decimales:
+                capa_estilo.avisos.append(
+                    u"valor compuesto con campos decimales (%s): ArcMap los "
+                    u"escribe con el separador decimal de la maquina que "
+                    u"dibuja, y una clase puede no casar"
+                    % u", ".join(decimales))
+        _qi_exig(layer, CA.IGeoFeatureLayer).Renderer = _renderer(rend)
 
     # Opacidad QGIS (0-1) -> transparencia ArcMap (0-100), redondeada al entero
     # que admite ILayerEffects.
@@ -1105,14 +1299,24 @@ def _nombre_unico(etiqueta, usados):
     dos colisiones que detecto el verificador: dos nombres que sanean igual (p.ej.
     labels que solo difieren en puntuacion) Y un nombre base que coincide con un
     sufijo autogenerado (['foo','foo','foo_1']). Sin esto, .lyr se pisaban en
-    silencio con ok=True mentiroso."""
+    silencio con ok=True mentiroso.
+
+    `usados` guarda las etiquetas en MINUSCULAS (`_clave_fichero`): Windows no
+    distingue mayusculas, y «Rios»/«RIOS» daban dos `ok=True` y un solo fichero
+    (en `--mxd`, dos capas del TOC sobre el mismo `.lyr`). Medido 2026-12-09.
+    Las tildes ya las iguala `_nombre_fichero`, que las translitera."""
     candidato = etiqueta
     n = 1
-    while candidato in usados:
+    while _clave_fichero(candidato) in usados:
         candidato = u"%s_%d" % (etiqueta, n)
         n += 1
-    usados.add(candidato)
+    usados.add(_clave_fichero(candidato))
     return candidato
+
+
+def _clave_fichero(etiqueta):
+    """Como compara Windows dos nombres de fichero: sin mayusculas."""
+    return etiqueta.lower()
 
 
 def _resolver_datasource(ruta, dir_proyecto):
@@ -1289,7 +1493,7 @@ def _resultados_maplayer(ml, dir_proyecto, dir_salida, dir_tmp, remap,
         ruta_dato = _resolver_datasource(capa.datasource, dir_proyecto)
         ruta_lectura, regla = parser_qgis.remapear(ruta_dato, remap)
         if not ruta_lectura or not _existe_dataset(ruta_lectura):
-            usados.discard(etiqueta)
+            usados.discard(_clave_fichero(etiqueta))
             donde = capa.datasource
             if regla:
                 donde = u"%s (leido como %s por --remap)" % (
@@ -1641,7 +1845,8 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
     agrupada_por_id, absorbidas = {}, {}
     if agrupar_wms:
         resultado["agrupadas"] = []
-        usados = set(os.path.splitext(f)[0] for f in os.listdir(dir_lyr)) \
+        usados = set(_clave_fichero(os.path.splitext(_u(f))[0])
+                     for f in os.listdir(dir_lyr)) \
             if os.path.isdir(dir_lyr) else set()
         for conjunto in _plan_agrupar_wms(_arbol_qgs(raiz), maplayers, por_id,
                                           agrupar_wms):
@@ -1710,6 +1915,15 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
             salida.append(capa)
             r["en_mxd"] = True
         if salida:
+            # Una capa por reglas con alguna regla fallida entra A MEDIAS: lo
+            # que falta se dice en `omitidas`. Hasta la v0.5.1 entraba con
+            # ok=True, omitidas vacio y sin aviso (R-07).
+            for r in por_id.get(nodo["id"], []):
+                if not r["ok"]:
+                    omitidas.append({
+                        "nombre": u"%s › %s" % (nodo["nombre"],
+                                                r.get("nombre") or u"?"),
+                        "motivo": r.get("error") or u"sin motivo"})
             return salida
         ml = maplayers.get(nodo["id"])
         fallos = por_id.get(nodo["id"], [])

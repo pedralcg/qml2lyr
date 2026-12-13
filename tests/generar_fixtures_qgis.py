@@ -301,6 +301,41 @@ def qml_categoria_oculta_no_soportada():
     _guardar_qml(capa, "categoria_oculta_no_soportada.qml")
 
 
+def qml_categoria_oculta_con_resto():
+    """Categoria OCULTA + «todos los demas» (R-03). QGIS no dibuja la oculta;
+    hasta la v0.5.1 ArcMap la mandaba al simbolo por defecto y la pintaba.
+    Poligonos (A roja, B oculta) y puntos (hito azul, vertice oculto con una
+    flecha, sin equivalente: su simbolo no debe parsearse). Imprime si QGIS
+    dibuja cada entidad (willRenderFeature)."""
+    from qgis.core import QgsRenderContext
+    poligonos = _vectorial("poligonos.shp", "Oculta con resto")
+    oculta = QgsRendererCategory("B", _relleno("#377eb8", 0.26), "Tipo B")
+    oculta.setRenderState(False)
+    poligonos.setRenderer(QgsCategorizedSymbolRenderer("TIPO", [
+        QgsRendererCategory("A", _relleno("#e41a1c", 0.26), "Tipo A"), oculta,
+        QgsRendererCategory(None, _relleno("#999999", 0.26),
+                            "Todos los demas valores")]))
+    _guardar_qml(poligonos, "categoria_oculta_con_resto.qml")
+    puntos = _vectorial("puntos.shp", "Oculta con resto")
+    oculta = QgsRendererCategory("vertice", QgsMarkerSymbol.createSimple(
+        {"name": "arrow", "color": "#e41a1c", "size": "3"}), "Vertice")
+    oculta.setRenderState(False)
+    puntos.setRenderer(QgsCategorizedSymbolRenderer("TIPO", [
+        QgsRendererCategory("hito", QgsMarkerSymbol.createSimple(
+            {"name": "circle", "color": "#377eb8", "size": "3"}), "Hito"),
+        oculta,
+        QgsRendererCategory(None, QgsMarkerSymbol.createSimple(
+            {"name": "circle", "color": "#999999", "size": "3"}), "Resto")]))
+    _guardar_qml(puntos, "categoria_oculta_con_resto_puntos.qml")
+    for capa in (poligonos, puntos):
+        ctx = QgsRenderContext()
+        rend = capa.renderer().clone()
+        rend.startRender(ctx, capa.fields())
+        print("   QGIS dibuja:", [rend.willRenderFeature(f, ctx)
+                                  for f in capa.getFeatures()])
+        rend.stopRender(ctx)
+
+
 def qml_reglas_avisos_por_regla():
     """Dos reglas: solo la de la estrella genera aviso (glifo). Ese aviso no
     debe aparecer en el .lyr de la otra regla."""
@@ -401,6 +436,138 @@ def qml_raster_cortes():
         os.makedirs(destino)
     shutil.move(aux, os.path.join(destino, "cortes.tif.aux.xml"))
     print("escrito", os.path.join(destino, "cortes.tif.aux.xml"))
+
+
+def qml_raster_cortes_bajo_minimo():
+    """Pseudocolor DISCRETO con el PRIMER corte (1,0) por debajo del minimo
+    del raster (1,5): la clase no tiene celdas. Hasta la v0.5.1 el emisor
+    ponia Break[0] = minimo > Break[1] y los cortes no ascendian: una celda
+    salia con el color de otra clase (R-10). Imprime el color que QGIS da a
+    cada celda (shade), en el orden de las filas del raster."""
+    from qgis.core import (QgsColorRampShader, QgsRasterShader,
+                           QgsSingleBandPseudoColorRenderer)
+    capa = QgsRasterLayer(os.path.join(DIR_DATOS, "cortes.tif"), "Cortes")
+    if not capa.isValid():
+        sys.exit("cortes.tif no valido (corre antes run_regresion_qml.py)")
+    rampa = QgsColorRampShader(0, 45, None, QgsColorRampShader.Discrete)
+    rampa.setColorRampItemList([
+        QgsColorRampShader.ColorRampItem(1.0, QColor("#0000ff"), "vacia"),
+        QgsColorRampShader.ColorRampItem(10, QColor("#38a800"), "llano"),
+        QgsColorRampShader.ColorRampItem(30, QColor("#ffff00"), "medio"),
+        QgsColorRampShader.ColorRampItem(float("inf"), QColor("#e60000"),
+                                         "fuerte")])
+    sombreado = QgsRasterShader()
+    sombreado.setRasterShaderFunction(rampa)
+    capa.setRenderer(QgsSingleBandPseudoColorRenderer(
+        capa.dataProvider(), 1, sombreado))
+    _guardar_qml(capa, "raster_cortes_bajo_minimo.qml")
+    bloque = capa.dataProvider().block(1, capa.extent(), 3, 3)
+    for fila in range(3):
+        colores = []
+        for col in range(3):
+            ok, r, g, b, a = rampa.shade(bloque.value(fila, col))
+            colores.append("#%02x%02x%02x" % (r, g, b) if ok else None)
+        print("   QGIS fila", fila, colores)
+
+
+def qml_raster_banda2():
+    """Los cuatro renderers de UNA banda (paletted, DISCRETE, INTERPOLATED y
+    gris) sobre la BANDA 2 de rgb.tif, cuyas bandas tienen valores
+    distintos. Hasta la v0.5.1 ArcMap pintaba la banda 1, sin aviso (R-02).
+    Imprime el color que QGIS da a cada celda (el bloque ARGB del renderer),
+    por filas: es la tabla esperada de la regresion."""
+    from qgis.core import (QgsColorRampShader, QgsContrastEnhancement,
+                           QgsRasterShader, QgsSingleBandGrayRenderer,
+                           QgsSingleBandPseudoColorRenderer)
+    ruta = os.path.join(DIR_DATOS, "rgb.tif")
+
+    def capa():
+        c = QgsRasterLayer(ruta, "Banda 2")
+        if not c.isValid():
+            sys.exit("rgb.tif no valido (corre antes run_regresion_qml.py)")
+        return c
+
+    def pseudocolor(tipo, items):
+        c = capa()
+        rampa = QgsColorRampShader(0, 255, None, tipo)
+        rampa.setColorRampItemList([
+            QgsColorRampShader.ColorRampItem(v, QColor(col), et)
+            for v, col, et in items])
+        sombreado = QgsRasterShader()
+        sombreado.setRasterShaderFunction(rampa)
+        r = QgsSingleBandPseudoColorRenderer(c.dataProvider(), 2, sombreado)
+        r.setClassificationMin(0)
+        r.setClassificationMax(255)
+        c.setRenderer(r)
+        return c
+
+    paleta = capa()
+    paleta.setRenderer(QgsPalettedRasterRenderer(paleta.dataProvider(), 2, [
+        QgsPalettedRasterRenderer.Class(v, QColor(col), str(v)) for v, col in
+        ((0, "#e41a1c"), (32, "#377eb8"), (64, "#4daf4a"), (128, "#984ea3"),
+         (192, "#ff7f00"), (255, "#a65628"))]))
+    discreto = pseudocolor(QgsColorRampShader.Discrete, [
+        (50, "#38a800", "bajo"), (150, "#ffff00", "medio"),
+        (float("inf"), "#e60000", "alto")])
+    interpolado = pseudocolor(QgsColorRampShader.Interpolated, [
+        (0, "#0000ff", "0"), (255, "#ff0000", "255")])
+    gris = capa()
+    rg = QgsSingleBandGrayRenderer(gris.dataProvider(), 2)
+    realce = QgsContrastEnhancement(gris.dataProvider().dataType(2))
+    realce.setContrastEnhancementAlgorithm(
+        QgsContrastEnhancement.StretchToMinimumMaximum)
+    realce.setMinimumValue(0)
+    realce.setMaximumValue(255)
+    rg.setContrastEnhancement(realce)
+    gris.setRenderer(rg)
+    for c, nombre in ((paleta, "paletted"), (discreto, "discreto"),
+                      (interpolado, "interpolado"), (gris, "gris")):
+        _guardar_qml(c, "raster_banda2_%s.qml" % nombre)
+        bloque = c.renderer().block(1, c.extent(), 3, 3)
+        print("   QGIS %s:" % nombre, [[
+            QColor.fromRgba(bloque.color(f, col)).name()
+            for col in range(3)] for f in range(3)])
+
+
+def qml_raster_estirados():
+    """Pseudocolor INTERPOLATED en los dos casos de la revision (R-08, R-09):
+
+    - `raster_estirado_paradas_dentro`: paradas 20 azul, 50 verde, 80 rojo
+      con la clasificacion en 0..100 y el raster de 0 a 100. Fuera de las
+      paradas QGIS pinta el color del extremo; ArcMap estiraba la rampa
+      20..80 sobre 0..100 y corria los colores.
+    - `raster_estirado_desigual`: paradas 0 azul, 10 amarillo, 1000 rojo
+      sobre un raster de 0 a 1000. El `max(2, ...)` por subtramo ensanchaba
+      el tramo fino.
+
+    Imprime el color que QGIS da a cada celda (bloque ARGB del renderer), por
+    filas: es la tabla esperada (la revision lo habia deducido, no medido)."""
+    from qgis.core import (QgsColorRampShader, QgsRasterShader,
+                           QgsSingleBandPseudoColorRenderer)
+    for nombre, raster, cmin, cmax, items in (
+            ("raster_estirado_paradas_dentro", "estirado.tif", 0, 100,
+             [(20, "#0000ff"), (50, "#00ff00"), (80, "#ff0000")]),
+            ("raster_estirado_desigual", "estirado_desigual.tif", 0, 1000,
+             [(0, "#0000ff"), (10, "#ffff00"), (1000, "#ff0000")])):
+        capa = QgsRasterLayer(os.path.join(DIR_DATOS, raster), nombre)
+        if not capa.isValid():
+            sys.exit("%s no valido (corre antes run_regresion_qml.py)" % raster)
+        rampa = QgsColorRampShader(cmin, cmax, None,
+                                   QgsColorRampShader.Interpolated)
+        rampa.setColorRampItemList([
+            QgsColorRampShader.ColorRampItem(v, QColor(c), str(v))
+            for v, c in items])
+        sombreado = QgsRasterShader()
+        sombreado.setRasterShaderFunction(rampa)
+        r = QgsSingleBandPseudoColorRenderer(capa.dataProvider(), 1, sombreado)
+        r.setClassificationMin(cmin)
+        r.setClassificationMax(cmax)
+        capa.setRenderer(r)
+        _guardar_qml(capa, nombre + ".qml")
+        bloque = capa.renderer().block(1, capa.extent(), 3, 3)
+        print("   QGIS %s:" % nombre, [[
+            QColor.fromRgba(bloque.color(f, col)).name()
+            for col in range(3)] for f in range(3)])
 
 
 def _etiquetar(capa, campo, es_expresion, tamano, unidad, color, negrita=False,
@@ -542,6 +709,91 @@ def qml_reglas_else_dos_campos():
             etiquetas[k] for k in rend.legendKeysForFeature(f, ctx)
             if k in etiquetas))
     rend.stopRender(ctx)
+
+
+PALETA_DECIMALES = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00",
+                    "#a65628"]
+
+
+def qml_categorizado_decimales():
+    """Categorizado sobre campos con DECIMALES (Double y Float), en GDB y en
+    shapefile, con las categorias que crea «Clasificar» de QGIS (sus valores
+    unicos). Hasta la v0.5.1 el emisor pasaba «1.5» a ArcMap, que compone el
+    valor con la coma del sistema (es-ES: «1,5») y no casaba: clases
+    invisibles. Imprime el color que QGIS da a cada entidad (symbolForFeature):
+    es la tabla esperada de la regresion."""
+    from qgis.core import QgsRenderContext
+    for origen, uri in (
+            ("gdb", os.path.join(DIR_DATOS, "decimales.gdb")
+             + "|layername=decimales"),
+            ("shp", os.path.join(DIR_DATOS, "decimales.shp"))):
+        for campo in ("D", "F"):
+            capa = QgsVectorLayer(uri, "Decimales %s" % campo, "ogr")
+            if not capa.isValid():
+                sys.exit("%s no valida (corre antes run_regresion_qml.py)" % uri)
+            valores = sorted(capa.uniqueValues(capa.fields().indexOf(campo)))
+            capa.setRenderer(QgsCategorizedSymbolRenderer(campo, [
+                QgsRendererCategory(v, QgsMarkerSymbol.createSimple(
+                    {"name": "circle", "color": PALETA_DECIMALES[i],
+                     "size": "3"}), str(v))
+                for i, v in enumerate(valores)]))
+            nombre = "categorizado_decimales_%s_%s.qml" % (origen, campo)
+            _guardar_qml(capa, nombre)
+            # Lo que ve el usuario: una capa que CARGA el .qml guardado (los
+            # valores ya son el texto del XML, no los double de la sesion).
+            capa = QgsVectorLayer(uri, "Decimales %s" % campo, "ogr")
+            capa.loadNamedStyle(os.path.join(DIR_FIX, "qml", nombre))
+            ctx = QgsRenderContext()
+            rend = capa.renderer().clone()
+            rend.startRender(ctx, capa.fields())
+            colores = []
+            for f in capa.getFeatures():
+                s = rend.symbolForFeature(f, ctx)
+                colores.append(s.color().name() if s else None)
+            print("   QGIS %s %s:" % (origen, campo), colores)
+            rend.stopRender(ctx)
+
+
+#: Reglas + ELSE sobre la GDB con nulos (R-04 y R-05): nombre -> filtros.
+#: Hasta la v0.5.1 el ELSE llevaba el IS NULL de los campos entre comillas:
+#: con una regla ya cierta con el nulo (o un OR entre dos campos) la entidad
+#: salia en su regla Y en el ELSE, y con un campo sin comillas los nulos no
+#: salian en ningun .lyr.
+REGLAS_ELSE_NULOS = {
+    "reglas_else_nulo_en_regla": ["\"G\" IS NULL OR \"G\" = ''"],
+    "reglas_else_sin_comillas": ["G = '1'"],
+    "reglas_else_or_dos_campos": ["\"G\" = '9' OR \"R\" = 'Rural'"],
+}
+
+
+def qml_reglas_else_nulos():
+    """Un fixture por defecto de REGLAS_ELSE_NULOS. Imprime la regla que QGIS
+    da a cada entidad (legendKeysForFeature): la tabla de la regresion."""
+    from qgis.core import QgsRenderContext
+    for nombre, filtros in sorted(REGLAS_ELSE_NULOS.items()):
+        capa = QgsVectorLayer(os.path.join(DIR_DATOS, "nulos.gdb")
+                              + "|layername=cuadros", "Else nulos", "ogr")
+        if not capa.isValid():
+            sys.exit("nulos.gdb no valida (corre antes run_regresion_qml.py)")
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        for i, filtro in enumerate(filtros):
+            raiz.appendChild(QgsRuleBasedRenderer.Rule(
+                _relleno("#e41a1c", 0.26), 0, 0, filtro, "Regla %d" % (i + 1)))
+        raiz.appendChild(QgsRuleBasedRenderer.Rule(
+            _relleno("#999999", 0.26), 0, 0, "ELSE", "Resto"))
+        capa.setRenderer(QgsRuleBasedRenderer(raiz))
+        _guardar_qml(capa, nombre + ".qml")
+        ctx = QgsRenderContext()
+        rend = capa.renderer().clone()
+        rend.startRender(ctx, capa.fields())
+        etiquetas = {i.ruleKey(): i.label() for i in rend.legendSymbolItems()}
+        por_regla = {}
+        for f in capa.getFeatures():
+            for k in rend.legendKeysForFeature(f, ctx):
+                if k in etiquetas:
+                    por_regla.setdefault(etiquetas[k], []).append(f.id())
+        rend.stopRender(ctx)
+        print("   QGIS", nombre, sorted(por_regla.items()))
 
 
 def qml_unidad_pixel():
@@ -786,6 +1038,29 @@ def qgz_batch_sintetico():
     print("escrito", salida)
 
 
+def qgz_nombres_mayusculas():
+    """Dos capas que solo difieren en MAYUSCULAS («Rios» y «RIOS»), con
+    simbolos distintos. Windows no distingue mayusculas en los nombres de
+    fichero: hasta la v0.5.1 el batch daba dos `ok=True` y UN solo .lyr (el
+    segundo pisaba al primero), y en --mxd las dos capas apuntaban a el."""
+    proyecto = QgsProject.instance()
+    proyecto.clear()
+    rios = _vectorial("lineas.shp", "Rios")
+    rios.renderer().setSymbol(_linea("#0000ff"))
+    rios_mayus = _vectorial("lineas.shp", "RIOS")
+    rios_mayus.renderer().setSymbol(_linea("#ff0000", "dash"))
+    for capa in (rios, rios_mayus):
+        proyecto.addMapLayer(capa)
+    salida = os.path.join(DIR_FIX, "nombres_mayusculas.qgz")
+    proyecto.writeEntryBool("Paths", "/Absolute", False)
+    metadatos = proyecto.metadata()
+    metadatos.setAuthor("qml2lyr tests")
+    proyecto.setMetadata(metadatos)
+    if not proyecto.write(salida):
+        sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+    print("escrito", salida)
+
+
 #: Unidad que el fixture de --remap tiene escrita y que NO debe existir al
 #: correr la regresion (el caso de uso: un proyecto con rutas `Z:` convertido
 #: donde esa unidad no esta montada). La regresion la importa de aqui.
@@ -943,6 +1218,34 @@ def qgz_proyecto_mxd():
     metadatos.setAuthor("qml2lyr tests")
     proyecto.setMetadata(metadatos)
     salida = os.path.join(DIR_FIX, "proyecto_mxd.qgz")
+    if not proyecto.write(salida):
+        sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+    proyecto.clear()
+    print("escrito", salida)
+
+
+def qgz_mxd_regla_fallida():
+    """--mxd con una capa POR REGLAS en la que una regla convierte y la otra
+    no (`$area`, funcion de QGIS que ArcMap no evalua). Hasta la v0.5.1 la
+    capa entraba en el MXD solo con la primera, `ok=True`, `omitidas: []` y
+    sin aviso (R-07)."""
+    from qgis.core import QgsCoordinateReferenceSystem
+    proyecto = QgsProject.instance()
+    proyecto.clear()
+    proyecto.setCrs(QgsCoordinateReferenceSystem("EPSG:25830"))
+    capa = _vectorial("poligonos.shp", "Zonas por reglas")
+    raiz = QgsRuleBasedRenderer.Rule(None)
+    raiz.appendChild(QgsRuleBasedRenderer.Rule(
+        _relleno("#e41a1c", 0.26), 0, 0, "\"TIPO\" = 'A'", "Tipo A"))
+    raiz.appendChild(QgsRuleBasedRenderer.Rule(
+        _relleno("#377eb8", 0.26), 0, 0, "$area > 100", "Grandes"))
+    capa.setRenderer(QgsRuleBasedRenderer(raiz))
+    proyecto.addMapLayer(capa)
+    proyecto.writeEntryBool("Paths", "/Absolute", False)
+    metadatos = proyecto.metadata()
+    metadatos.setAuthor("qml2lyr tests")
+    proyecto.setMetadata(metadatos)
+    salida = os.path.join(DIR_FIX, "mxd_regla_fallida.qgz")
     if not proyecto.write(salida):
         sys.exit("QgsProject.write fallo: %s" % proyecto.error())
     proyecto.clear()
@@ -1155,22 +1458,30 @@ GENERADORES = {
     "puntos_hexagono_equilatero": qml_hexagono_equilatero,
     "categoria_oculta_no_soportada": qml_categoria_oculta_no_soportada,
     "reglas_avisos_por_regla": qml_reglas_avisos_por_regla,
+    "categoria_oculta_con_resto": qml_categoria_oculta_con_resto,
     "categoria_resto_nula": qml_categoria_resto_nula,
     "categorizado_multicampo": qml_categorizado_multicampo,
     "categorizado_multicampo_barras": qml_categorizado_multicampo_barras,
     "raster_cortes": qml_raster_cortes,
+    "raster_cortes_bajo_minimo": qml_raster_cortes_bajo_minimo,
+    "raster_banda2": qml_raster_banda2,
+    "raster_estirados": qml_raster_estirados,
     "raster_rgb": qml_raster_rgb,
     "etiquetas_simples": qml_etiquetas_simples,
     "etiquetas_expresion": qml_etiquetas_expresion,
     "etiquetas_no_traducible": qml_etiquetas_no_traducible,
     "batch_sintetico": qgz_batch_sintetico,
     "batch_remap": qgz_batch_remap,
+    "nombres_mayusculas": qgz_nombres_mayusculas,
     "batch_wms": qgz_batch_wms,
     "proyecto_mxd": qgz_proyecto_mxd,
     "mxd_wms": qgz_mxd_wms,
+    "mxd_regla_fallida": qgz_mxd_regla_fallida,
     "xyz_wmts": qgz_xyz_wmts,
     "wms_capa_viva": qml_wms_capa_viva,
     "reglas_else_dos_campos": qml_reglas_else_dos_campos,
+    "reglas_else_nulos": qml_reglas_else_nulos,
+    "categorizado_decimales": qml_categorizado_decimales,
     "unidad_pixel": qml_unidad_pixel,
     "relleno_offset": qml_relleno_offset,
     "alfa_cero": qml_alfa_cero,
