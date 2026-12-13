@@ -14,16 +14,30 @@ on:
 jobs:
   parser:
     name: parser (py2.7)
-    # ubuntu-22.04 es la ultima imagen con el paquete python2 en apt.
-    runs-on: ubuntu-22.04
+    # Windows, como el emisor de verdad (el Python 2.7 de ArcGIS). Hasta la
+    # v0.5.1 corria en ubuntu-22.04 por el paquete python2 de apt, y GitHub
+    # retira esa imagen el 2027-04-17 (con cortes de prueba desde el 23 de
+    # marzo; el ruleset exige este check, asi que esos dias no se fusiona).
+    # setup-python ya no trae 2.7; Chocolatey instala el MSI oficial 2.7.18.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PY27: C:\Python27\python.exe
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
       - name: Instalar Python 2.7
-        run: sudo apt-get update && sudo apt-get install -y python2
+        run: |
+          choco install python2 -y --no-progress
+          & $env:PY27 --version
       - name: Compilar el motor
-        run: python2 -m py_compile src/modelo.py src/parser_qgis.py src/emisor.py src/lyr_dump.py run_regresion_qml.py tests/test_parser.py
+        run: '& $env:PY27 -m py_compile src/modelo.py src/parser_qgis.py src/emisor.py src/lyr_dump.py run_regresion_qml.py tests/test_parser.py'
       - name: Tests del parser
-        run: python2 tests/test_parser.py
+        run: |
+          & $env:PY27 tests/test_parser.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   plugin:
     name: plugin (py3)
@@ -34,9 +48,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compilar el plugin, el empaquetador y el generador de fixtures
-        run: python -m compileall -q plugin/qml2lyr plugin/empaquetar.py tests/generar_fixtures_qgis.py tests/wms_local.py tests/test_plugin_informe.py
+        run: python -m compileall -q plugin/qml2lyr plugin/empaquetar.py tests/generar_fixtures_qgis.py tests/wms_local.py tests/test_plugin_informe.py tests/test_plugin_datos.py
       - name: Tests del informe del plugin (sin QGIS)
         run: python tests/test_plugin_informe.py
+      - name: Tests de la resolucion del dato del plugin (sin QGIS)
+        run: python tests/test_plugin_datos.py
       # El parser es py2.7, pero tiene que importar tambien en py3 (sin `ur""`):
       # asi el plugin y el generador de fixtures pueden validar un estilo sin
       # lanzar ArcGIS. -W error: un escape invalido en una regex cuenta como fallo.
