@@ -377,6 +377,126 @@ def _angulo_arcmap(angulo_qgis):
     return (-float(angulo_qgis)) % 360.0
 
 
+# Locales con los que se escribe cada valor decimal: el de la maquina primero
+# (el que ArcMap compone aqui), y despues los dos separadores que existen,
+# coma (es-ES) y punto (en-US), para que el .lyr case en cualquier ArcMap.
+_LCID_USUARIO, _LCID_ES, _LCID_EN = 0x0400, 0x0C0A, 0x0409
+
+
+def _texto_variant(numero, simple, lcid):
+    """Texto que da COM a un numero, como lo compone ArcMap para casarlo
+    con el valor de una clase de un UniqueValueRenderer.
+
+    Medido el 2026-12-13 (`SymbolByFeature`, GDB y shapefile, es-ES): ArcMap
+    escribe un Double con 15 cifras y uno Float con 7, con el separador
+    decimal del locale y el exponente en mayuscula («0,3», «0,666666666666667»,
+    «1,234568E+07», «0,00001»). Es la conversion de VARIANT a texto de
+    `oleaut32` (`VarBstrFromR8`/`VarBstrFromR4`): reproduce las 30 grafias
+    medidas, incluida «0,00001», que ningun formato de Python daba."""
+    import ctypes
+    from ctypes import wintypes
+    oa = ctypes.windll.oleaut32
+    funcion = oa.VarBstrFromR4 if simple else oa.VarBstrFromR8
+    funcion.argtypes = [ctypes.c_float if simple else ctypes.c_double,
+                        wintypes.DWORD, wintypes.ULONG,
+                        ctypes.POINTER(ctypes.c_void_p)]
+    oa.SysFreeString.argtypes = [ctypes.c_void_p]
+    bstr = ctypes.c_void_p()
+    hr = funcion(numero, lcid, 0, ctypes.byref(bstr))
+    if hr != 0:
+        raise SimbologiaNoSoportada(
+            u"no se pudo escribir %r como texto de ArcMap (HRESULT %#x)"
+            % (numero, hr & 0xFFFFFFFF))
+    try:
+        return ctypes.wstring_at(bstr.value)
+    finally:
+        oa.SysFreeString(bstr)
+
+
+def _valores_del_dato(ruta_dato, campo, avisos):
+    """Valores distintos (float) de un campo del dato, o None si no se leen.
+
+    Hacen falta porque QGIS y ArcMap no siempre LEEN el mismo numero: en un
+    shapefile, OGR redondea a los decimales que declara el .dbf (`F 19,11`
+    guarda «6.66666666667e-001» y QGIS ve 0.66666666667) y ArcMap lee el
+    texto entero (0.666666666667). Medido el 2026-12-13."""
+    import arcpy
+    try:
+        with arcpy.da.SearchCursor(ruta_dato, [campo]) as cursor:
+            return set(fila[0] for fila in cursor if fila[0] is not None)
+    except Exception as e:
+        avisos.append(u"no se pudieron leer los valores del campo '%s' (%s): "
+                      u"una clase cuyo valor redondee distinto en QGIS y en "
+                      u"ArcMap puede no casar" % (campo, _texto_error(e)))
+        return None
+
+
+def _clases_numericas(renderer_modelo, tipo_campo, avisos, valores_dato=None):
+    """Valores de las clases de un categorizado sobre un campo DECIMAL ->
+    el texto con el que ArcMap compone el valor de la entidad.
+
+    QGIS escribe «1.5»; ArcMap compone el valor de cada entidad en el locale
+    de la maquina que DIBUJA (es-ES: «1,5») y busca la clase por ese texto.
+    Hasta la v0.5.1 la clase «1.5» no casaba con nada y salia invisible, sin
+    aviso (revision 2026-12-09, R-01). Cada clase lleva ahora su valor en el
+    locale de esta maquina y, como referencia (`AddReferenceValue`), en el
+    otro separador: el .lyr casa tambien abierto en un ArcMap en ingles.
+    `tipo_campo`: "Double" o "Single" (Float: 7 cifras, no 15).
+
+    `valores_dato` (los del campo, `_valores_del_dato`): los que solo difieren
+    del de la clase por redondeo (relativo 1e-9) entran tambien como
+    referencia, con su grafia de ArcMap."""
+    simple = tipo_campo == u"Single"
+    vistos = set()
+    clases = []
+    for clase in renderer_modelo.clases:
+        try:
+            numero = float(clase.valor)
+        except (TypeError, ValueError):
+            avisos.append(u"categoria '%s' sobre el campo decimal '%s' no es "
+                          u"un numero: no casara con ninguna entidad en "
+                          u"ArcMap" % (clase.valor, renderer_modelo.campos[0]))
+            clases.append(clase)
+            continue
+        tolerancia = 1e-9 * max(1.0, abs(numero))
+        cercanos = sorted(v for v in (valores_dato or ())
+                          if v != numero and abs(v - numero) <= tolerancia)
+        grafias = []
+        for valor in [numero] + cercanos:
+            for lcid in (_LCID_USUARIO, _LCID_ES, _LCID_EN):
+                texto = _texto_variant(valor, simple, lcid)
+                if texto not in grafias:
+                    grafias.append(texto)
+        if grafias[0] in vistos:
+            avisos.append(u"categorias '%s' y otra anterior son el mismo valor "
+                          u"para ArcMap (%s, con %d cifras): se emite solo la "
+                          u"primera" % (clase.valor, grafias[0],
+                                        7 if simple else 15))
+            continue
+        grafias = [grafias[0]] + [g for g in grafias[1:] if g not in vistos]
+        vistos.update(grafias)
+        clase.valor = grafias[0]
+        clase.variantes = list(clase.variantes) + grafias[1:]
+        clases.append(clase)
+    renderer_modelo.clases = clases
+
+
+def _tipo_de_campo(layer, campo):
+    """Tipo de un campo de la capa ("Double", "Single", ...) o None."""
+    _, CA = _mods()
+    import comtypes.gen.esriGeoDatabase as G
+    fc = _qi_exig(layer, CA.IFeatureLayer).FeatureClass
+    i = fc.FindField(campo)
+    if i < 0:
+        return None
+    tipo = fc.Fields.Field[i].Type
+    if tipo == G.esriFieldTypeDouble:
+        return u"Double"
+    if tipo == G.esriFieldTypeSingle:
+        return u"Single"
+    return None
+
+
 def _renderer(renderer_modelo):
     _, CA = _mods()
 
@@ -977,8 +1097,23 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
             rl.Renderer = _renderer_raster(capa_estilo.renderer, rl.Raster,
                                            minimo, capa_estilo.avisos)
     else:
-        _qi_exig(layer, CA.IGeoFeatureLayer).Renderer = _renderer(
-            capa_estilo.renderer)
+        rend = capa_estilo.renderer
+        if isinstance(rend, RendererValoresUnicos):
+            decimales = [c for c in rend.campos
+                         if _tipo_de_campo(layer, c) is not None]
+            if decimales and len(rend.campos) == 1:
+                _clases_numericas(
+                    rend, _tipo_de_campo(layer, decimales[0]),
+                    capa_estilo.avisos,
+                    _valores_del_dato(ruta_dato, decimales[0],
+                                      capa_estilo.avisos))
+            elif decimales:
+                capa_estilo.avisos.append(
+                    u"valor compuesto con campos decimales (%s): ArcMap los "
+                    u"escribe con el separador decimal de la maquina que "
+                    u"dibuja, y una clase puede no casar"
+                    % u", ".join(decimales))
+        _qi_exig(layer, CA.IGeoFeatureLayer).Renderer = _renderer(rend)
 
     # Opacidad QGIS (0-1) -> transparencia ArcMap (0-100), redondeada al entero
     # que admite ILayerEffects.

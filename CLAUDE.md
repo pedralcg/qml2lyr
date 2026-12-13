@@ -200,6 +200,20 @@ es un WMTS contra la URL base.
   arcpy lee el texto vacío como `' '` (un espacio) y el numérico vacío como `0`;
   QGIS lee los dos como NULL. `SymbolByFeature` no casa nada sin
   `PrepareFilter` antes: la regresión lo usa en `_color_por_entidad`.
+- **Categorizado sobre un campo DECIMAL** (medido 2026-12-13, `SymbolByFeature`):
+  ArcMap compone el valor de cada entidad **en el locale de la máquina que
+  dibuja** — Double con 15 cifras, Float con 7, exponente `E+NN` y la coma de
+  es-ES (`0,3`, `0,666666666666667`, `1,234568E+07`, `0,00001`) — y busca la
+  clase por ese texto. Es la conversión COM de VARIANT a texto: el emisor la
+  pide a `oleaut32.VarBstrFromR8/R4` (`emisor._texto_variant`) en el locale de
+  la máquina, es-ES y en-US, y emite una grafía como valor y las otras como
+  `AddReferenceValue`. Hasta la v0.5.1 la clase `1.5` no casaba: invisible.
+  **QGIS y ArcMap no leen el mismo número de un `.dbf`**: OGR redondea a los
+  decimales del campo (`F 19,11`: QGIS ve `0.66666666667`, ArcMap
+  `0.666666666667`), así que el emisor lee los valores del dato
+  (`_valores_del_dato`) y añade como referencia los que difieren del de QGIS
+  solo por redondeo (relativo 1e-9). QGIS tampoco casa del todo consigo mismo:
+  al recargar su `.qml` en una GDB, `0.1+0.2` no casa con `"0.3"`.
 - **Trazo discontinuo con ancho ≥ 2 pt: ArcMap lo dibuja CONTINUO** (medido por
   render). El patrón de `esriSimpleLineStyle` está en unidades de dispositivo y
   lo tapa el grosor de la pluma. Se emite el estilo pedido y **se avisa**.

@@ -544,6 +544,49 @@ def qml_reglas_else_dos_campos():
     rend.stopRender(ctx)
 
 
+PALETA_DECIMALES = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00",
+                    "#a65628"]
+
+
+def qml_categorizado_decimales():
+    """Categorizado sobre campos con DECIMALES (Double y Float), en GDB y en
+    shapefile, con las categorias que crea «Clasificar» de QGIS (sus valores
+    unicos). Hasta la v0.5.1 el emisor pasaba «1.5» a ArcMap, que compone el
+    valor con la coma del sistema (es-ES: «1,5») y no casaba: clases
+    invisibles. Imprime el color que QGIS da a cada entidad (symbolForFeature):
+    es la tabla esperada de la regresion."""
+    from qgis.core import QgsRenderContext
+    for origen, uri in (
+            ("gdb", os.path.join(DIR_DATOS, "decimales.gdb")
+             + "|layername=decimales"),
+            ("shp", os.path.join(DIR_DATOS, "decimales.shp"))):
+        for campo in ("D", "F"):
+            capa = QgsVectorLayer(uri, "Decimales %s" % campo, "ogr")
+            if not capa.isValid():
+                sys.exit("%s no valida (corre antes run_regresion_qml.py)" % uri)
+            valores = sorted(capa.uniqueValues(capa.fields().indexOf(campo)))
+            capa.setRenderer(QgsCategorizedSymbolRenderer(campo, [
+                QgsRendererCategory(v, QgsMarkerSymbol.createSimple(
+                    {"name": "circle", "color": PALETA_DECIMALES[i],
+                     "size": "3"}), str(v))
+                for i, v in enumerate(valores)]))
+            nombre = "categorizado_decimales_%s_%s.qml" % (origen, campo)
+            _guardar_qml(capa, nombre)
+            # Lo que ve el usuario: una capa que CARGA el .qml guardado (los
+            # valores ya son el texto del XML, no los double de la sesion).
+            capa = QgsVectorLayer(uri, "Decimales %s" % campo, "ogr")
+            capa.loadNamedStyle(os.path.join(DIR_FIX, "qml", nombre))
+            ctx = QgsRenderContext()
+            rend = capa.renderer().clone()
+            rend.startRender(ctx, capa.fields())
+            colores = []
+            for f in capa.getFeatures():
+                s = rend.symbolForFeature(f, ctx)
+                colores.append(s.color().name() if s else None)
+            print("   QGIS %s %s:" % (origen, campo), colores)
+            rend.stopRender(ctx)
+
+
 def qml_unidad_pixel():
     """Marcador con tamanyo y borde en PIXELES (estilos pensados para
     pantalla). Hasta la v0.4.0 la capa entera fallaba por la unidad."""
@@ -1195,6 +1238,7 @@ GENERADORES = {
     "xyz_wmts": qgz_xyz_wmts,
     "wms_capa_viva": qml_wms_capa_viva,
     "reglas_else_dos_campos": qml_reglas_else_dos_campos,
+    "categorizado_decimales": qml_categorizado_decimales,
     "unidad_pixel": qml_unidad_pixel,
     "relleno_offset": qml_relleno_offset,
     "alfa_cero": qml_alfa_cero,

@@ -46,6 +46,13 @@ FILAS_NULOS = [(u"1", u"Forestal MUP"), (u"1", u""), (u"1", None),
 GDB_NULOS = os.path.join(DIR_DATOS, "nulos.gdb")
 FC_NULOS = os.path.join(GDB_NULOS, "cuadros")
 SHP_NULOS = os.path.join(DIR_DATOS, "cuadros_nulos.shp")
+# Campos numericos con decimales (R-01): Double y Float, en GDB y shapefile.
+# 0.1 + 0.2 es 0.30000000000000004 en Double y ArcMap lo compone como «0,3»;
+# 0.00001 lo compone «0,00001» (sin exponente) y 2/3 con 15 cifras.
+VALORES_DECIMALES = [1.5, 3.0, 0.1 + 0.2, 2.0 / 3, 0.00001, -2.75]
+GDB_DECIMALES = os.path.join(DIR_DATOS, "decimales.gdb")
+FC_DECIMALES = os.path.join(GDB_DECIMALES, "decimales")
+SHP_DECIMALES = os.path.join(DIR_DATOS, "decimales.shp")
 RASTER_RGB = os.path.join(DIR_DATOS, "rgb.tif")
 RASTER_RGB16 = os.path.join(DIR_DATOS, "rgb16.tif")
 # Raster flotante SIN estadisticas: el caso de la pendiente de Majal Blanco.
@@ -174,6 +181,21 @@ def _preparar_datos():
             if es_shp:
                 g, r = g or u"", r or u""
             cur.insertRow([arcpy.Polygon(anillo, sr), g, r])
+        del cur
+
+    for ws, nombre, ruta in ((GDB_DECIMALES, "decimales", FC_DECIMALES),
+                             (DIR_DATOS, "decimales.shp", SHP_DECIMALES)):
+        if ws == GDB_DECIMALES and not arcpy.Exists(GDB_DECIMALES):
+            arcpy.CreateFileGDB_management(DIR_DATOS, "decimales.gdb")
+        if arcpy.Exists(ruta):
+            continue
+        arcpy.CreateFeatureclass_management(ws, nombre, "POINT",
+                                            spatial_reference=sr)
+        arcpy.AddField_management(ruta, "D", "DOUBLE")
+        arcpy.AddField_management(ruta, "F", "FLOAT")
+        cur = arcpy.da.InsertCursor(ruta, ["SHAPE@XY", "D", "F"])
+        for i, v in enumerate(VALORES_DECIMALES):
+            cur.insertRow([(600000 + i * 50, 4200000), v, v])
         del cur
 
     if not os.path.exists(GPKG):
@@ -1351,6 +1373,49 @@ def caso_categorizado_multicampo(fallos):
 
 # Batch sintetico: el .qgz lo escribio QGIS 3.44.12 con rutas RELATIVAS a los
 # datos de `tmp/regresion_qml/` (`tests/generar_fixtures_qgis.py`).
+# Color que QGIS 3.44.15 da a cada entidad de VALORES_DECIMALES en la sesion
+# en la que se clasifico (symbolForFeature; las categorias son los double de
+# «Clasificar»), igual en los cuatro fixtures. OJO: QGIS NO lo conserva al
+# recargar su propio .qml en la GDB: guarda «0.3» y «0.666666666666667» con 15
+# cifras y compara texto, asi que 0.1 + 0.2 y 2/3 se quedan sin pintar al
+# reabrir (en el Float tambien 1e-05). Se toma lo que el usuario ve al
+# convertir: todas pintadas.
+COLORES_QGIS_DECIMALES = [u"#ff7f00", u"#a65628", u"#4daf4a", u"#984ea3",
+                          u"#377eb8", u"#e41a1c"]
+
+
+def caso_categorizado_decimales(fallos):
+    """(R-01) Categorizado sobre un campo con DECIMALES (Double y Float, GDB y
+    shapefile). Hasta la v0.5.1 las clases llevaban «1.5» y ArcMap, que
+    compone el valor con la coma de es-ES («1,5»), no casaba ninguna: capa
+    invisible y sin aviso. Cada clase lleva ahora el valor como lo compone
+    ArcMap en esta maquina y, como referencia, con el otro separador."""
+    for origen, dato in ((u"gdb", FC_DECIMALES), (u"shp", SHP_DECIMALES)):
+        for campo in (u"D", u"F"):
+            que = u"%s %s" % (origen, campo)
+            lyr = _salida(u"decimales_%s_%s.lyr" % (origen, campo))
+            args = _escribir_args("args_decimales.json", {
+                "qml": os.path.join(DIR_QML, u"categorizado_decimales_%s_%s.qml"
+                                    % (origen, campo)),
+                "dato": dato, "salida": lyr})
+            if os.path.exists(lyr):
+                os.remove(lyr)
+            rc, out, err = _lanzar([u"--args-json", args])
+            datos = _json_estricto(out, fallos)
+            if not datos or not datos.get("ok"):
+                fallos.append(u"%s: no convirtio: %r / %s" % (que, datos, err[:300]))
+                continue
+            _igual(fallos, _color_por_entidad(lyr), COLORES_QGIS_DECIMALES,
+                   u"%s: color que ArcMap da a cada entidad" % que)
+            clases = (lyr_dump.dump_lyr(lyr).get("renderer") or {}).get(
+                "clases", [])
+            valores = set(c.get("valor") for c in clases)
+            for con_coma, con_punto in ((u"1,5", u"1.5"), (u"-2,75", u"-2.75")):
+                if con_coma not in valores or con_punto not in valores:
+                    fallos.append(u"%s: faltan las dos grafias de %s: %r"
+                                  % (que, con_punto, sorted(valores)))
+
+
 QGZ_BATCH = os.path.join(RAIZ, "tests", "fixtures", "batch_sintetico.qgz")
 DIR_OUT_BATCH = os.path.join(DIR_OUT, "batch")
 
@@ -1969,6 +2034,7 @@ CASOS = [
     ("raster_gris", caso_raster_gris),
     ("categoria_resto_nula", caso_categoria_resto_nula),
     ("categorizado_multicampo", caso_categorizado_multicampo),
+    ("categorizado_decimales", caso_categorizado_decimales),
     ("batch_sintetico", caso_batch_sintetico),
     ("batch_remap", caso_batch_remap),
     ("nombres_mayusculas", caso_nombres_mayusculas),
