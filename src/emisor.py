@@ -1016,6 +1016,26 @@ def _guardar_capa_servicio(capa_estilo, capa, ruta_lyr_salida):
     return ruta_lyr_salida
 
 
+def _apuntar_a_banda(rl, banda):
+    """La capa raster pasa a ser SOLO la banda `banda` (desde 1) del dataset.
+
+    Los renderers de valores unicos y de clases de ArcObjects pintan la banda
+    1 y no tienen como elegir otra (el estirado si, `BandIndex`, pero se trata
+    igual). Una banda de un dataset es a su vez un `IRasterDataset`: con
+    `CreateFromDataset` la capa queda sobre `<raster>\\Band_N`, que es lo que
+    hace ArcMap al anyadir una banda desde el catalogo, y el .lyr la guarda
+    asi. `MakeRasterLayer` con `band_index` o sobre `Band_N` NO vale: deja
+    la capa sobre un .afr temporal de %TEMP% (medido 2026-12-13)."""
+    import comtypes.gen.esriDataSourcesRaster as DSR
+    import comtypes.gen.esriGeoDatabase as G
+    bandas = _qi_exig(rl.Raster, DSR.IRasterBandCollection)
+    if banda > bandas.Count:
+        raise SimbologiaNoSoportada(
+            u"el estilo pinta la banda %d y el raster tiene %d"
+            % (banda, bandas.Count))
+    rl.CreateFromDataset(_qi_exig(bandas.Item(banda - 1), G.IRasterDataset))
+
+
 def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     """Genera un .lyr desde una CapaEstilo del modelo.
 
@@ -1032,6 +1052,16 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     _, CA = _mods()
 
     es_raster = isinstance(capa_estilo.renderer, _RENDERERS_RASTER)
+    # Banda que pinta un renderer de una banda (R-02). Las estadisticas se
+    # piden a `<raster>\Band_N`, que arcpy abre sin crear nada; la capa se
+    # cambia a esa banda despues, con ArcObjects (`_apuntar_a_banda`).
+    banda = getattr(capa_estilo.renderer, "banda", 1)
+    ruta_banda = ruta_dato if banda == 1 else u"%s\\Band_%d" % (ruta_dato,
+                                                                 banda)
+    if banda != 1 and not arcpy.Exists(ruta_banda):
+        raise SimbologiaNoSoportada(
+            u"el estilo pinta la banda %d y el raster %s no la tiene"
+            % (banda, ruta_dato))
     if isinstance(capa_estilo.renderer,
                   (RendererRasterCortes, RendererRasterEstirado)):
         # Ambos leen el min/max del raster: el clasificado para colocar Break[0]
@@ -1041,7 +1071,7 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         # cada pasada; en una carpeta sincronizada eso dispara un resync inutil.
         with _paso(u"estadisticas del raster"):
             try:
-                arcpy.GetRasterProperties_management(ruta_dato, "MINIMUM")
+                arcpy.GetRasterProperties_management(ruta_banda, "MINIMUM")
             except Exception:
                 arcpy.CalculateStatistics_management(ruta_dato)
 
@@ -1053,8 +1083,8 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         # silencio: se avisa. (Forzar el rango QGIS exigiria una RasterStatistics
         # custom que este build de ArcObjects no expone limpiamente.)
         m = capa_estilo.renderer
-        d_min = _prop_raster(arcpy, ruta_dato, "MINIMUM")
-        d_max = _prop_raster(arcpy, ruta_dato, "MAXIMUM")
+        d_min = _prop_raster(arcpy, ruta_banda, "MINIMUM")
+        d_max = _prop_raster(arcpy, ruta_banda, "MAXIMUM")
         if d_min is not None and d_max is not None:
             tol = 1e-6 * max(1.0, abs(m.minimo), abs(m.maximo))
             if abs(d_min - m.minimo) > tol or abs(d_max - m.maximo) > tol:
@@ -1094,9 +1124,14 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         layer.Name = capa_estilo.nombre
     if es_raster:
         rl = _qi_exig(layer, CA.IRasterLayer)
+        if banda != 1:
+            with _paso(u"apuntar la capa a la banda %d" % banda):
+                _apuntar_a_banda(rl, banda)
+            if capa_estilo.nombre:
+                layer.Name = capa_estilo.nombre
         minimo = None
         if isinstance(capa_estilo.renderer, RendererRasterCortes):
-            minimo = _prop_raster(arcpy, ruta_dato, "MINIMUM")
+            minimo = _prop_raster(arcpy, ruta_banda, "MINIMUM")
         with _paso(u"renderer %s del raster"
                    % type(capa_estilo.renderer).__name__):
             rl.Renderer = _renderer_raster(capa_estilo.renderer, rl.Raster,

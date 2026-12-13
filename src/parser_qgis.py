@@ -1453,9 +1453,6 @@ def _gris_banda_unica(rr_elem, ocultos, avisos):
 
     `hillshade` no pasa por aqui: ArcMap 10.5 no tiene un renderer de
     sombreado al vuelo (docs/limitaciones.md)."""
-    if (rr_elem.get("grayBand") or "1") != "1":
-        avisos.append(u"gris sobre la banda %s: ArcMap estira la banda 1"
-                      % rr_elem.get("grayBand"))
     ce = rr_elem.find("contrastEnhancement")
     algoritmo = ce.findtext("algorithm") if ce is not None else None
     if algoritmo in (None, "NoEnhancement"):
@@ -1497,11 +1494,30 @@ def _gris_banda_unica(rr_elem, ocultos, avisos):
 
 def _renderer_raster(rr_elem, avisos):
     """<rasterrenderer> -> renderer del modelo. paletted, pseudocolor DISCRETE
-    (clases) y pseudocolor INTERPOLATED (estirado)."""
+    (clases) y pseudocolor INTERPOLATED (estirado), y gris.
+
+    La BANDA que pintan (`band`, o `grayBand` en el gris) viaja en
+    `renderer.banda`. Hasta la v0.5.1 no se leia y ArcMap pintaba la banda 1
+    de un raster multibanda, sin aviso (medido por render, R-02)."""
     tipo = rr_elem.get("type")
 
     if tipo == "multibandcolor":
         return _renderer_rgb(rr_elem, avisos)
+
+    renderer = _renderer_raster_banda_unica(rr_elem, tipo, avisos)
+    clave = "grayBand" if tipo == "singlebandgray" else "band"
+    try:
+        renderer.banda = int(rr_elem.get(clave) or "1")
+    except ValueError:
+        raise SimbologiaNoSoportada(u"banda ilegible (%s=%r)"
+                                    % (clave, rr_elem.get(clave)))
+    if renderer.banda < 1:
+        raise SimbologiaNoSoportada(u"banda %d (%s)" % (renderer.banda, clave))
+    return renderer
+
+
+def _renderer_raster_banda_unica(rr_elem, tipo, avisos):
+    """Los renderers de UNA banda (todos menos el RGB), sin la banda."""
 
     if rr_elem.get("alphaBand") not in (None, "-1"):
         avisos.append(u"la capa usa banda alfa (%s): ArcMap no la aplica"

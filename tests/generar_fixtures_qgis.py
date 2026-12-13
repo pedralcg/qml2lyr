@@ -470,6 +470,65 @@ def qml_raster_cortes_bajo_minimo():
         print("   QGIS fila", fila, colores)
 
 
+def qml_raster_banda2():
+    """Los cuatro renderers de UNA banda (paletted, DISCRETE, INTERPOLATED y
+    gris) sobre la BANDA 2 de rgb.tif, cuyas bandas tienen valores
+    distintos. Hasta la v0.5.1 ArcMap pintaba la banda 1, sin aviso (R-02).
+    Imprime el color que QGIS da a cada celda (el bloque ARGB del renderer),
+    por filas: es la tabla esperada de la regresion."""
+    from qgis.core import (QgsColorRampShader, QgsContrastEnhancement,
+                           QgsRasterShader, QgsSingleBandGrayRenderer,
+                           QgsSingleBandPseudoColorRenderer)
+    ruta = os.path.join(DIR_DATOS, "rgb.tif")
+
+    def capa():
+        c = QgsRasterLayer(ruta, "Banda 2")
+        if not c.isValid():
+            sys.exit("rgb.tif no valido (corre antes run_regresion_qml.py)")
+        return c
+
+    def pseudocolor(tipo, items):
+        c = capa()
+        rampa = QgsColorRampShader(0, 255, None, tipo)
+        rampa.setColorRampItemList([
+            QgsColorRampShader.ColorRampItem(v, QColor(col), et)
+            for v, col, et in items])
+        sombreado = QgsRasterShader()
+        sombreado.setRasterShaderFunction(rampa)
+        r = QgsSingleBandPseudoColorRenderer(c.dataProvider(), 2, sombreado)
+        r.setClassificationMin(0)
+        r.setClassificationMax(255)
+        c.setRenderer(r)
+        return c
+
+    paleta = capa()
+    paleta.setRenderer(QgsPalettedRasterRenderer(paleta.dataProvider(), 2, [
+        QgsPalettedRasterRenderer.Class(v, QColor(col), str(v)) for v, col in
+        ((0, "#e41a1c"), (32, "#377eb8"), (64, "#4daf4a"), (128, "#984ea3"),
+         (192, "#ff7f00"), (255, "#a65628"))]))
+    discreto = pseudocolor(QgsColorRampShader.Discrete, [
+        (50, "#38a800", "bajo"), (150, "#ffff00", "medio"),
+        (float("inf"), "#e60000", "alto")])
+    interpolado = pseudocolor(QgsColorRampShader.Interpolated, [
+        (0, "#0000ff", "0"), (255, "#ff0000", "255")])
+    gris = capa()
+    rg = QgsSingleBandGrayRenderer(gris.dataProvider(), 2)
+    realce = QgsContrastEnhancement(gris.dataProvider().dataType(2))
+    realce.setContrastEnhancementAlgorithm(
+        QgsContrastEnhancement.StretchToMinimumMaximum)
+    realce.setMinimumValue(0)
+    realce.setMaximumValue(255)
+    rg.setContrastEnhancement(realce)
+    gris.setRenderer(rg)
+    for c, nombre in ((paleta, "paletted"), (discreto, "discreto"),
+                      (interpolado, "interpolado"), (gris, "gris")):
+        _guardar_qml(c, "raster_banda2_%s.qml" % nombre)
+        bloque = c.renderer().block(1, c.extent(), 3, 3)
+        print("   QGIS %s:" % nombre, [[
+            QColor.fromRgba(bloque.color(f, col)).name()
+            for col in range(3)] for f in range(3)])
+
+
 def _etiquetar(capa, campo, es_expresion, tamano, unidad, color, negrita=False,
                cursiva=False, halo=None, escalas=None):
     from qgis.core import (Qgis, QgsPalLayerSettings, QgsTextBufferSettings,
@@ -1322,6 +1381,7 @@ GENERADORES = {
     "categorizado_multicampo_barras": qml_categorizado_multicampo_barras,
     "raster_cortes": qml_raster_cortes,
     "raster_cortes_bajo_minimo": qml_raster_cortes_bajo_minimo,
+    "raster_banda2": qml_raster_banda2,
     "raster_rgb": qml_raster_rgb,
     "etiquetas_simples": qml_etiquetas_simples,
     "etiquetas_expresion": qml_etiquetas_expresion,

@@ -259,6 +259,10 @@ class RendererRasterValoresUnicos(object):
     paletteEntry por valor, asi que aqui va una clase por valor.
     """
 
+    #: Banda del raster que pinta (1 = la primera, como en QGIS). El parser
+    #: la fija; el emisor apunta la capa a `<raster>\Band_N` si no es la 1.
+    banda = 1
+
     def __init__(self, campo, clases):
         self.campo = campo
         self.clases = clases  # ClaseValor
@@ -285,6 +289,10 @@ class RendererRasterCortes(object):
     el minimo**; el techo de la clase i es Break[i+1]. Escribir los techos en
     Break[0..n-1] desplaza todas las clases una posicion.
     """
+
+    #: Banda del raster que pinta (1 = la primera, como en QGIS). El parser
+    #: la fija; el emisor apunta la capa a `<raster>\Band_N` si no es la 1.
+    banda = 1
 
     def __init__(self, clases):
         self.clases = clases  # ClaseCorteRaster, ascendentes
@@ -315,6 +323,10 @@ class RendererRasterEstirado(object):
     no necesariamente los del raster; el emisor fuerza ese rango para que el
     reparto de color coincida con QGIS.
     """
+
+    #: Banda del raster que pinta (1 = la primera, como en QGIS). El parser
+    #: la fija; el emisor apunta la capa a `<raster>\Band_N` si no es la 1.
+    banda = 1
 
     def __init__(self, minimo, maximo, paradas):
         self.minimo = minimo

@@ -1291,6 +1291,55 @@ def caso_raster_cortes_bajo_minimo(fallos):
                               % (fila, col, esperado, obtenido[fila][col]))
 
 
+def _hex_rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# Color que QGIS 3.44.15 da a cada celda de la BANDA 2 de rgb.tif con cada
+# fixture raster_banda2_* (bloque ARGB del renderer), por filas.
+COLORES_QGIS_BANDA2 = {
+    u"paletted": [[u"#984ea3", u"#e41a1c", u"#984ea3"],
+                  [u"#a65628", u"#4daf4a", u"#ff7f00"],
+                  [u"#377eb8", u"#a65628", u"#e41a1c"]],
+    u"discreto": [[u"#ffff00", u"#38a800", u"#ffff00"],
+                  [u"#e60000", u"#ffff00", u"#e60000"],
+                  [u"#38a800", u"#e60000", u"#38a800"]],
+    u"interpolado": [[u"#80007f", u"#0000ff", u"#80007f"],
+                     [u"#ff0000", u"#4000bf", u"#c0003f"],
+                     [u"#2000df", u"#ff0000", u"#0000ff"]],
+    u"gris": [[u"#808080", u"#000000", u"#808080"],
+              [u"#ffffff", u"#404040", u"#c0c0c0"],
+              [u"#202020", u"#ffffff", u"#000000"]],
+}
+
+
+def caso_raster_banda2(fallos):
+    """(R-02) Paletted, DISCRETE, INTERPOLATED y gris sobre la BANDA 2 de un
+    raster de 3 bandas. Hasta la v0.5.1 ArcMap pintaba la banda 1, sin aviso
+    (el gris si avisaba). Medido por render, celda a celda, contra QGIS; el
+    .lyr apunta a `rgb.tif\\Band_2`, no a un temporal."""
+    import arcpy
+    for nombre, esperado in sorted(COLORES_QGIS_BANDA2.items()):
+        lyr = _salida(u"raster_banda2_%s.lyr" % nombre)
+        rc, out, err = _lanzar([os.path.join(DIR_QML, u"raster_banda2_%s.qml"
+                                             % nombre), RASTER_RGB, lyr])
+        capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+        if not capa.get("ok"):
+            fallos.append(u"%s: no convirtio: %r" % (nombre, capa))
+            continue
+        fuente = arcpy.mapping.Layer(lyr).dataSource
+        if not fuente.lower().endswith(u"rgb.tif\\band_2"):
+            fallos.append(u"%s: el .lyr apunta a %s" % (nombre, fuente))
+        obtenido = _colores_celdas_arcmap(
+            lyr, _salida(u"raster_banda2_%s.png" % nombre))
+        for fila in range(3):
+            for col in range(3):
+                e = _hex_rgb(esperado[fila][col])
+                if max(abs(a - b) for a, b in zip(obtenido[fila][col], e)) > 8:
+                    fallos.append(u"%s celda (%d, %d): QGIS %r, ArcMap %r"
+                                  % (nombre, fila, col, e, obtenido[fila][col]))
+
+
 def caso_raster_rgb(fallos):
     """(19) RGB (multibandcolor): bandas (tambien cambiadas), sin realce o
     estirado entre minimo y maximo por banda, en 8 y en 16 bits (ArcMap
@@ -2138,6 +2187,7 @@ CASOS = [
     ("regla_desmarcada_simbolo_raro", caso_regla_desmarcada_simbolo_raro),
     ("raster_cortes_aux_gdal", caso_raster_cortes_aux_gdal),
     ("raster_cortes_bajo_minimo", caso_raster_cortes_bajo_minimo),
+    ("raster_banda2", caso_raster_banda2),
     ("etiquetas", caso_etiquetas),
     ("etiquetas_degradan", caso_etiquetas_degradan),
     ("lyr_dump_lineas", caso_lyr_dump_lineas),
