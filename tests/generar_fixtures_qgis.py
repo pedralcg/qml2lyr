@@ -1442,6 +1442,152 @@ def qml_wms_capa_viva():
         servidor.shutdown()
 
 
+def qml_raster_rgb_transparente():
+    """RGB con el negro (0, 0, 0) transparente al 100 %, lo habitual para
+    quitar el marco de una ortofoto (R-11). La lista de tres valores comparte
+    etiqueta (`pixelListEntry`) con la de un valor, pero no lleva min/max."""
+    from qgis.core import QgsMultiBandColorRenderer, QgsRasterTransparency
+    capa = QgsRasterLayer(os.path.join(DIR_DATOS, "rgb.tif"), "RGB")
+    if not capa.isValid():
+        sys.exit("rgb.tif no valido (corre antes run_regresion_qml.py)")
+    render = QgsMultiBandColorRenderer(capa.dataProvider(), 1, 2, 3)
+    transparencia = QgsRasterTransparency()
+    transparencia.setTransparentThreeValuePixelList(
+        [QgsRasterTransparency.TransparentThreeValuePixel(0, 0, 0, 0.0)])
+    render.setRasterTransparency(transparencia)
+    capa.setRenderer(render)
+    _guardar_qml(capa, "raster_rgb_transparente.qml")
+
+
+def qml_marcador_cruz():
+    """`cross` y `cross2`: QGIS los pinta SOLO con el trazo; el color de
+    relleno (rojo, aqui) no sale (R-12). Uno con trazo de 0,8 mm y otro de
+    ancho 0, que QGIS dibuja de 1 px."""
+    capa = _vectorial("puntos.shp", "Cruces")
+    capa.setRenderer(QgsCategorizedSymbolRenderer("TIPO", [
+        QgsRendererCategory("hito", QgsMarkerSymbol.createSimple(
+            {"name": "cross", "color": "#ff0000", "size": "10",
+             "outline_color": "#0000ff", "outline_width": "0.8"}), "Cruz"),
+        QgsRendererCategory("vertice", QgsMarkerSymbol.createSimple(
+            {"name": "cross2", "color": "#ff0000", "size": "10",
+             "outline_color": "#0000ff", "outline_width": "0"}), "Equis")]))
+    _guardar_qml(capa, "marcador_cruz.qml")
+
+
+def qml_ancho_cero():
+    """Linea y contorno de ancho 0: QGIS los dibuja de 1 px (R-13)."""
+    capa = _vectorial("lineas.shp", "Linea fina")
+    capa.renderer().setSymbol(_linea("#0000ff", ancho=0))
+    _guardar_qml(capa, "linea_ancho_cero.qml")
+    capa = _vectorial("poligonos.shp", "Contorno fino")
+    capa.renderer().setSymbol(QgsFillSymbol.createSimple(
+        {"style": "no", "outline_color": "#0000ff", "outline_width": "0"}))
+    _guardar_qml(capa, "contorno_ancho_cero.qml")
+
+
+#: Cortes del graduado: -2.75 queda por debajo del primero (QGIS no lo
+#: dibuja) y 1.5 cae justo en un corte (QGIS: la primera clase que casa).
+CORTES_GRADUADO = ((-1, 0.5, "#ffffb2", 0.2), (0.5, 1.5, "#fd8d3c", 0.4),
+                   (1.5, 3, "#bd0026", 0.6))
+
+
+def qml_graduado():
+    """Graduado sobre un campo Double, en GDB y en shapefile. Imprime el color
+    que QGIS da a cada entidad: es la tabla esperada de la regresion."""
+    from qgis.core import (QgsGraduatedSymbolRenderer, QgsRendererRange,
+                           QgsRenderContext)
+    for origen, uri in (
+            ("gdb", os.path.join(DIR_DATOS, "decimales.gdb")
+             + "|layername=decimales"),
+            ("shp", os.path.join(DIR_DATOS, "decimales.shp"))):
+        capa = QgsVectorLayer(uri, "Graduado", "ogr")
+        if not capa.isValid():
+            sys.exit("%s no valida (corre antes run_regresion_qml.py)" % uri)
+        capa.setRenderer(QgsGraduatedSymbolRenderer("D", [
+            QgsRendererRange(inf, sup, QgsMarkerSymbol.createSimple(
+                {"name": "circle", "color": color, "size": "3",
+                 "outline_color": "#000000", "outline_width": str(ancho)}),
+                "%g a %g" % (inf, sup))
+            for inf, sup, color, ancho in CORTES_GRADUADO]))
+        _guardar_qml(capa, "graduado_%s.qml" % origen)
+        ctx = QgsRenderContext()
+        rend = capa.renderer().clone()
+        rend.startRender(ctx, capa.fields())
+        colores = []
+        for f in capa.getFeatures():
+            simbolo = rend.symbolForFeature(f, ctx)
+            colores.append(simbolo.color().name() if simbolo else None)
+        rend.stopRender(ctx)
+        print("   QGIS graduado %s:" % origen, colores)
+
+
+def qgz_postgis():
+    """Capa PostGIS con usuario y contrasena en la URI (R-21) junto a una de
+    fichero. El servidor no existe: la capa queda rota, pero QGIS escribe la
+    URI tal cual, que es lo que importa. La contrasena lleva un `|` y una
+    comilla a proposito: por ahi parte el datasource de OGR."""
+    from qgis.core import QgsDataProvider
+    proyecto = QgsProject.instance()
+    proyecto.clear()
+    montes = _vectorial("poligonos.shp", "Montes PostGIS")
+    montes.renderer().setSymbol(_relleno("#1e78c8", 0.26))
+    montes.setDataSource(
+        "dbname='gis' host=127.0.0.1 port=9 user='lector' "
+        "password='secreta|de\\'prueba' sslmode=disable key='id' srid=25830 "
+        "type=Polygon table=\"public\".\"montes\" (geom)",
+        "Montes PostGIS", "postgres", QgsDataProvider.ProviderOptions())
+    rios = _vectorial("lineas.shp", "Rios")
+    rios.renderer().setSymbol(_linea("#0000ff"))
+    for capa in (montes, rios):
+        proyecto.addMapLayer(capa)
+    proyecto.writeEntryBool("Paths", "/Absolute", False)
+    metadatos = proyecto.metadata()
+    metadatos.setAuthor("qml2lyr tests")
+    proyecto.setMetadata(metadatos)
+    salida = os.path.join(DIR_FIX, "postgis.qgz")
+    if not proyecto.write(salida):
+        sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+    print("escrito", salida)
+    for capa in (montes, rios):
+        print("  ", capa.name(), capa.providerType())
+    proyecto.clear()
+
+
+def qgz_wmts_pnoa_url_qgis():
+    """El WMTS `pnoa-ma` del IGN con la URL que guarda una conexion de QGIS
+    (la del GetCapabilities, que `encodedUri` codifica) y con http (R-14). El
+    aviso de que ArcMap no lo dibuja no saltaba con ninguna de las dos."""
+    from qgis.core import QgsDataSourceUri
+    proyecto = QgsProject.instance()
+    proyecto.clear()
+    for nombre, url in (
+            ("PNOA conexion", "https://www.ign.es/wmts/pnoa-ma?"
+             "request=GetCapabilities&service=WMTS"),
+            ("PNOA http", "http://www.ign.es/wmts/pnoa-ma"),
+            ("IGN base", "https://www.ign.es/wmts/ign-base?"
+             "request=GetCapabilities&service=WMTS")):
+        uri = QgsDataSourceUri()
+        for clave, valor in (
+                ("url", url), ("contextualWMSLegend", "0"),
+                ("crs", "EPSG:3857"), ("format", "image/jpeg"),
+                ("layers", "IGNBaseTodo" if "base" in url
+                 else "OI.OrthoimageCoverage"),
+                ("styles", "default"),
+                ("tileMatrixSet", "GoogleMapsCompatible")):
+            uri.setParam(clave, valor)
+        # Vale aunque no haya red: lo que se prueba es el origen escrito.
+        proyecto.addMapLayer(QgsRasterLayer(
+            bytes(uri.encodedUri()).decode("utf-8"), nombre, "wms"))
+    metadatos = proyecto.metadata()
+    metadatos.setAuthor("qml2lyr tests")
+    proyecto.setMetadata(metadatos)
+    salida = os.path.join(DIR_FIX, "wmts_pnoa_url_qgis.qgz")
+    if not proyecto.write(salida):
+        sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+    proyecto.clear()
+    print("escrito", salida)
+
+
 # Nombre del fichero (sin extension) -> generador.
 GENERADORES = {
     "poligono_simple": qml_poligono_simple,
@@ -1490,6 +1636,12 @@ GENERADORES = {
     "relleno_puntos_marcador_offset": qml_relleno_puntos_marcador_offset,
     "raster_gris": qml_raster_gris,
     "xyz_pnoa_ign": qgz_xyz_pnoa_ign,
+    "raster_rgb_transparente": qml_raster_rgb_transparente,
+    "marcador_cruz": qml_marcador_cruz,
+    "ancho_cero": qml_ancho_cero,
+    "graduado": qml_graduado,
+    "postgis": qgz_postgis,
+    "wmts_pnoa_url_qgis": qgz_wmts_pnoa_url_qgis,
 }
 
 

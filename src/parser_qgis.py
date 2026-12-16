@@ -81,6 +81,11 @@ _ESTILOS_LINEA_DISCONTINUOS = ("dash", "dot", "dash dot", "dash dot dot")
 # discontinuos probados.
 _ANCHO_PT_TRAZO_CONTINUO = 2.0
 
+# Ancho con el que se emite una linea o un contorno de ancho 0. QGIS los dibuja
+# de 1 px de dispositivo (hairline); ArcMap no pinta un ancho 0, pero con uno
+# minimo pinta 1 px. Medido por render a 96 y a 300 dpi (2026-12-16).
+_ANCHO_PT_HAIRLINE = 0.01
+
 # Patrones de relleno tramado de QGIS (Qt brush) que ArcMap sabe reproducir con
 # esriSimpleFillStyle. El emisor los traduce al enum concreto.
 _TRAMAS_RELLENO = ("horizontal", "vertical", "cross", "b_diagonal",
@@ -297,6 +302,11 @@ def _avisar_trazo_grueso(estilo, ancho_pt, que, avisos):
             % (que, estilo, ancho_pt, _ANCHO_PT_TRAZO_CONTINUO))
 
 
+def _ancho_de_trazo(ancho_pt):
+    """Ancho 0 (1 px en QGIS) -> el minimo que ArcMap pinta de 1 px."""
+    return ancho_pt if ancho_pt > 0 else _ANCHO_PT_HAIRLINE
+
+
 def _es_offset_no_nulo(valor):
     """'0,0' / '0' / '' -> False; cualquier desplazamiento real -> True."""
     if valor in (None, u"", u"0"):
@@ -366,9 +376,9 @@ def _contorno_desde_opts(opts, avisos, prefijo="outline"):
         # outline_style="no" (hasta la v0.4.0 salia opaco y sin aviso).
         return Contorno(style="no")
     rgb = _rgb_avisando(opts[prefijo + "_color"], u"contorno", avisos)
-    ancho = _a_puntos(opts.get(prefijo + "_width", "0.26"),
-                      opts.get(prefijo + "_width_unit", "MM"),
-                      prefijo + "_width", avisos)
+    ancho = _ancho_de_trazo(_a_puntos(
+        opts.get(prefijo + "_width", "0.26"),
+        opts.get(prefijo + "_width_unit", "MM"), prefijo + "_width", avisos))
     _avisar_trazo_grueso(estilo, ancho, u"contorno", avisos)
     return Contorno(rgb=rgb, width_pt=ancho, style=estilo)
 
@@ -393,8 +403,9 @@ def _linea_desde_opts(opts, avisos):
         # Linea de color invisible: igual que line_style="no".
         return SimboloLinea(style="no")
     rgb = _rgb_avisando(opts["line_color"], u"linea", avisos)
-    ancho = _a_puntos(opts.get("line_width", "0.26"),
-                      opts.get("line_width_unit", "MM"), "line_width", avisos)
+    ancho = _ancho_de_trazo(_a_puntos(
+        opts.get("line_width", "0.26"), opts.get("line_width_unit", "MM"),
+        "line_width", avisos))
     if _es_offset_no_nulo(opts.get("offset")):
         avisos.append(u"linea desplazada %s %s respecto al eje (offset): "
                       u"ArcMap la dibuja sobre el eje"
@@ -801,6 +812,24 @@ def _simbolo_sin_opacidad(symbol_elem, avisos):
     raise SimbologiaNoSoportada(u"symbol type='%s'" % tipo)
 
 
+def _colores_de_cruz(opts, ancho, avisos):
+    """`cross` y `cross2` -> (rgb, contorno_rgb, contorno_pt).
+
+    QGIS los pinta SOLO con el trazo: el color de relleno no sale (R-12). En
+    ArcMap la cruz es una linea de 1 px de `Color` y su contorno la engorda
+    por los dos lados, asi que el grosor del trazo sale con un contorno del
+    mismo color y la MITAD del ancho; con ancho 0 (1 px en QGIS), sin
+    contorno. Medido a 300 dpi el 2026-12-16 con 0 / 0,2 / 0,4 / 0,8 mm:
+    1 / 3 / 5 / 9 px en QGIS 3.44.15 y 1 / 2 / 4 / 10 en ArcMap."""
+    if opts.get("outline_style", "solid") == "no" \
+            or _alfa(opts.get("outline_color")) == 0:
+        return None, None, 0.0  # sin trazo no se ve nada, tampoco en QGIS
+    rgb = _rgb_avisando(opts["outline_color"], u"trazo del marcador", avisos)
+    if ancho <= 0:
+        return rgb, None, 0.0
+    return rgb, rgb, ancho / 2.0
+
+
 def _marcador_desde_opts(opts, avisos):
     """Lee un symbol-layer SimpleMarker -> SimboloMarcador o, si la forma solo
     existe como glifo en ArcMap, SimboloMarcadorCaracter."""
@@ -817,7 +846,8 @@ def _marcador_desde_opts(opts, avisos):
             u"QGIS o edita el simbolo en ArcMap"
             % (forma, u", ".join(sorted(_GLIFOS_MARCADOR))))
     # Relleno de color invisible: ArcMap dibuja solo el borde (NullColor).
-    if _alfa(opts.get("color")) == 0:
+    es_cruz = forma in ("cross", "cross2")
+    if es_cruz or _alfa(opts.get("color")) == 0:
         rgb = None
     else:
         rgb = _rgb_avisando(opts["color"], u"marcador", avisos)
@@ -827,7 +857,10 @@ def _marcador_desde_opts(opts, avisos):
                                opts.get("outline_width_unit", "MM"),
                                "outline_width", avisos)
     contorno_rgb = None
-    if ancho_contorno > 0 and opts.get("outline_style", "solid") != "no" \
+    if es_cruz:
+        rgb, contorno_rgb, ancho_contorno = _colores_de_cruz(
+            opts, ancho_contorno, avisos)
+    elif ancho_contorno > 0 and opts.get("outline_style", "solid") != "no" \
             and _alfa(opts.get("outline_color")) == 0:
         # Borde invisible: sin borde, fiel a QGIS y sin aviso.
         ancho_contorno = 0.0
@@ -1311,10 +1344,17 @@ def _transparencias_por_valor(rr_elem, avisos):
     rt = rr_elem.find("rasterTransparency")
     if rt is None:
         return fuera
-    if rt.find("threeValuePixelList/pixelListEntry") is not None:
-        avisos.append(u"la capa oculta valores por combinacion RGB: ArcMap no "
-                      u"lo reproduce")
-    for e in rt.iter("pixelListEntry"):
+    # Las dos listas usan la misma etiqueta; las entradas de tres valores (RGB)
+    # llevan red/green/blue en vez de min/max (R-11).
+    rgb = [e for e in rt.findall("threeValuePixelList/pixelListEntry")
+           if float(e.get("percentTransparent") or 0) > 0]
+    if rgb:
+        avisos.append(u"QGIS hace transparente el color RGB %s: el .lyr no lo "
+                      u"reproduce y ArcMap lo pinta opaco"
+                      % u"; ".join(u"(%s)" % u", ".join(
+                          e.get(c) or u"?" for c in ("red", "green", "blue"))
+                          for e in rgb))
+    for e in rt.findall("singleValuePixelList/pixelListEntry"):
         pct = float(e.get("percentTransparent") or 0)
         if pct == 0:
             continue
@@ -1973,6 +2013,39 @@ def combinar_defquery(externa, propia):
     return externa or propia or None
 
 
+#: Credenciales en una URI de QGIS (PostGIS, WMS, XYZ) o de OGR (`PG:`). El
+#: valor puede ir entre comillas simples con escapes; si la comilla no se
+#: cierra (URI cortada), se quita hasta el final.
+_RE_CREDENCIAL = re.compile(
+    u"(?i)\\b(password|passwd|pwd|api_?key|access_token)(\\s*=\\s*)"
+    u"(?:'(?:\\\\.|[^'\\\\])*(?:'|$)|[^\\s&']+)")
+_RE_USUARIO_EN_URL = re.compile(u"(?i)\\b([a-z][a-z0-9+.-]*://)[^/@\\s]+@")
+
+
+def sin_credenciales(texto):
+    """`texto` sin contrasenas ni claves, para lo que se ensena al usuario (el
+    JSON del emisor acaba en el informe del plugin, y de ahi en un correo)."""
+    return _RE_USUARIO_EN_URL.sub(u"\\1***@", _RE_CREDENCIAL.sub(
+        u"\\1\\2***", texto))
+
+
+#: Proveedores de QGIS cuyo dato sabe abrir el emisor (fichero o WMS/WMTS).
+_PROVEEDORES = (u"ogr", u"gdal", u"wms")
+#: Conexiones a base de datos que OGR abre como si fueran una ruta.
+_RE_BASE_DE_DATOS = re.compile(u"(?i)^(PG|MySQL|MSSQL|OCI|ODBC|MongoDB):")
+
+
+def _exigir_proveedor(proveedor):
+    """Rechaza una capa sin fichero (PostGIS, memoria, WFS...) por su
+    proveedor. El mensaje NO lleva el origen de datos: el de PostGIS trae la
+    contrasena, y hasta la v0.6.0 salia en el error (R-21)."""
+    if proveedor and proveedor not in _PROVEEDORES:
+        raise SimbologiaNoSoportada(
+            u"la capa es del proveedor '%s' de QGIS, no un fichero que ArcMap "
+            u"pueda abrir por su ruta. Exportala a shapefile o GeoPackage"
+            % proveedor)
+
+
 def ruta_dataset(ruta, layername=None, layerid=None):
     """Ruta OGR de QGIS -> ruta de dataset que arcpy sabe abrir.
 
@@ -1982,6 +2055,11 @@ def ruta_dataset(ruta, layername=None, layerid=None):
     lo abre ("el dataset ... no existe"), asi que sin `layername` no hay nada
     que resolver y se avisa con un mensaje que diga que hacer.
     """
+    if _RE_BASE_DE_DATOS.match(ruta):
+        raise SimbologiaNoSoportada(
+            u"el origen es una conexion a base de datos (%s), no un fichero "
+            u"que ArcMap pueda abrir por su ruta. Exportala a shapefile o "
+            u"GeoPackage" % ruta.split(u":")[0])
     ext = os.path.splitext(ruta)[1].lower()
     if ext == u".gpkg":
         if layername:
@@ -2401,17 +2479,25 @@ def _wmts_desde_gettile(url):
 #: blanco. Con el mismo emisor, el World Imagery de Esri y `mapa-raster` e
 #: `ign-base` del IGN si pintan. Descartados: CRS en forma URN, notacion
 #: cientifica del GetCapabilities y el JPEG. La causa no esta aislada.
-#: -> (prefijo de URL, alternativa que si pinta)
+#: -> (servicio sin esquema ni consulta, alternativa que si pinta)
 _WMTS_QUE_ARCMAP_NO_PINTA = (
-    (u"https://www.ign.es/wmts/pnoa-ma",
+    (u"www.ign.es/wmts/pnoa-ma",
      u"el WMS https://www.ign.es/wms-inspire/pnoa-ma (capa "
      u"OI.OrthoimageCoverage)"),
 )
 
 
+def _servicio_sin_esquema(url):
+    """URL de un servicio -> `host/ruta` para comparar: sin http(s), sin la
+    consulta (una conexion de QGIS guarda la URL del GetCapabilities, con
+    `?request=GetCapabilities&service=WMTS`) y en minusculas."""
+    ruta = (url or u"").partition(u"?")[0].strip().lower()
+    return re.sub(u"^https?://", u"", ruta).rstrip(u"/")
+
+
 def _avisar_wmts_que_no_pinta(wmts, avisos):
-    for prefijo, alternativa in _WMTS_QUE_ARCMAP_NO_PINTA:
-        if (wmts.url or u"").rstrip(u"/?").lower() == prefijo:
+    for servicio, alternativa in _WMTS_QUE_ARCMAP_NO_PINTA:
+        if _servicio_sin_esquema(wmts.url) == servicio:
             avisos.append(
                 u"el WMTS %s conecta en ArcMap 10.5 pero NO se dibuja (medido: "
                 u"ArcMap pide y recibe las teselas y la vista sale en blanco). "
@@ -2491,6 +2577,7 @@ def parse_maplayer(maplayer_elem):
         capa = CapaEstilo(nombre=nombre, renderer=None, avisos=avisos)
         capa.servicio = _servicio_wms(maplayer_elem, nombre, avisos)
         return _aplicar_cabecera([capa], _cabecera_capa(maplayer_elem, avisos))
+    _exigir_proveedor(maplayer_elem.findtext("provider"))
     ruta, defquery_ds = _partir_datasource(
         maplayer_elem.findtext("datasource"), avisos)
     defquery = maplayer_elem.findtext("subsetstring") or defquery_ds or None

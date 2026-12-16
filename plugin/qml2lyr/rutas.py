@@ -13,10 +13,13 @@ caer en silencio a la ruta automatica: el usuario pidio esa ruta por algo.
 """
 
 import os
+import re
 
 from qgis.PyQt.QtCore import QSettings
 
 # Solo ArcGIS 10.5: el emisor abre su clave de registro (`Desktop10.5`).
+VERSION_ARCGIS = "10.5"
+CLAVE_ESRI = r"SOFTWARE\WOW6432Node\ESRI"
 CLAVE_PYTHON_ARCGIS = r"SOFTWARE\WOW6432Node\ESRI\Python10.5"
 SUBCARPETA_PYTHON = r"ArcGIS10.5\python.exe"
 PY27_POR_DEFECTO = r"C:\Python27\ArcGIS10.5\python.exe"
@@ -45,6 +48,27 @@ def detectar_python27():
         if os.path.isfile(ruta):
             return ruta
     return None
+
+
+def otras_versiones_arcgis():
+    """Versiones de ArcGIS Desktop 10.x instaladas que no son la 10.5."""
+    versiones = []
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, CLAVE_ESRI) as k:
+            for i in range(winreg.QueryInfoKey(k)[0]):
+                m = re.match(r"^Desktop(10\.\d+)$", winreg.EnumKey(k, i))
+                if m and m.group(1) != VERSION_ARCGIS:
+                    versiones.append(m.group(1))
+    except (ImportError, OSError):
+        pass  # no es Windows, o no hay nada de ESRI
+    return sorted(versiones)
+
+
+def version_del_python(ruta):
+    """`...\\ArcGIS10.8\\python.exe` -> "10.8"; None si la ruta no lo dice."""
+    m = re.search(r"ArcGIS(?:x64)?(10\.\d+)", ruta or "")
+    return m.group(1) if m else None
 
 
 def emisor_incluido():
@@ -88,8 +112,20 @@ def resolver():
             raise RutaNoValida(
                 u"El Python de ArcGIS de los ajustes no existe:\n%s\n\n"
                 u"Corrígelo o deja el campo vacío para detectarlo solo." % py27)
+        version = version_del_python(py27)
+        if version and version != VERSION_ARCGIS:
+            raise RutaNoValida(
+                u"El Python de los ajustes es el de ArcGIS %s:\n%s\n\n"
+                u"qml2lyr solo funciona con ArcGIS Desktop %s."
+                % (version, py27, VERSION_ARCGIS))
     else:
         py27 = detectar_python27()
+        otras = otras_versiones_arcgis() if not py27 else []
+        if otras:
+            raise RutaNoValida(
+                u"En este equipo está instalado ArcGIS Desktop %s, y qml2lyr "
+                u"solo funciona con la versión %s."
+                % (u", ".join(otras), VERSION_ARCGIS))
         if not py27:
             raise RutaNoValida(
                 u"No se encuentra el Python 2.7 de ArcGIS 10.5.\n\n"

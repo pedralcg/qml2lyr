@@ -14,6 +14,7 @@ ve la unidad declarada por QGIS). Aqui no se convierte nada.
 import sys
 sys.coinit_flags = 2  # antes de importar comtypes
 import os
+import traceback
 import _winreg
 
 import contextlib
@@ -53,10 +54,60 @@ _HUECO_RGB = (240, 240, 240)
 _inicializado = {"ok": False}
 
 
+# Unica version soportada (decision del 2026-12-13): las rutas, las OLB y las
+# mediciones de este motor son de la 10.5.
+_VERSION_ARCGIS = u"10.5"
+_CLAVE_ESRI = u"SOFTWARE\\Wow6432Node\\ESRI"
+# El Python de ArcGIS vive en ...\ArcGIS10.x: dice de que version es.
+_PREFIJO_PYTHON = sys.prefix
+
+
+class VersionNoSoportada(Exception):
+    """No esta ArcGIS Desktop 10.5, o el Python es el de otra version."""
+
+
+def _versiones_instaladas():
+    """Versiones de ArcGIS Desktop 10.x en el registro: [u"10.5"]."""
+    versiones = []
+    try:
+        clave = _winreg.OpenKey(_winreg.HKEY_LOCAL_MACHINE, _CLAVE_ESRI)
+        for i in range(_winreg.QueryInfoKey(clave)[0]):
+            m = _re.match(u"^Desktop(10\\.\\d+)$", _winreg.EnumKey(clave, i))
+            if m:
+                versiones.append(_u(m.group(1)))
+    except WindowsError:
+        pass  # sin la clave de ESRI: no hay ninguna
+    return sorted(versiones)
+
+
+def _dir_instalacion():
+    """Carpeta de ArcGIS Desktop 10.5, o VersionNoSoportada diciendo que hay."""
+    try:
+        clave = _winreg.OpenKey(_winreg.HKEY_LOCAL_MACHINE, u"%s\\Desktop%s"
+                                % (_CLAVE_ESRI, _VERSION_ARCGIS))
+        return _u(_winreg.QueryValueEx(clave, "InstallDir")[0])
+    except WindowsError:
+        otras = [v for v in _versiones_instaladas() if v != _VERSION_ARCGIS]
+        raise VersionNoSoportada(
+            u"qml2lyr solo funciona con ArcGIS Desktop %s, y en este equipo %s"
+            % (_VERSION_ARCGIS, u"esta instalada la %s" % u", ".join(otras)
+               if otras else u"no esta instalado"))
+
+
+def _comprobar_version():
+    """VersionNoSoportada si el Python o ArcGIS no son de la 10.5. Sin esto,
+    el fallo era un `[Error 2]` que no decia de que version se trataba."""
+    m = _re.search(u"ArcGIS(?:x64)?(10\\.\\d+)", _u(_PREFIJO_PYTHON))
+    if m and m.group(1) != _VERSION_ARCGIS:
+        raise VersionNoSoportada(
+            u"qml2lyr solo funciona con ArcGIS Desktop %s, y este Python (%s) "
+            u"es el de la %s" % (_VERSION_ARCGIS, _u(_PREFIJO_PYTHON),
+                                 m.group(1)))
+    _dir_instalacion()
+
+
 def _lib_path():
-    key = _winreg.OpenKey(_winreg.HKEY_LOCAL_MACHINE,
-                          r"SOFTWARE\Wow6432Node\ESRI\Desktop10.5")
-    return _winreg.QueryValueEx(key, "InstallDir")[0] + "com\\"
+    return _dir_instalacion() + u"com\\"
 
 
 def _init_arcobjects():
@@ -68,9 +119,23 @@ def _init_arcobjects():
                 "esriGeoDatabase.olb", "esriCarto.olb"]:
         GetModule(_lib_path() + olb)
     import comtypes.gen.esriSystem as S
-    CreateObject(S.AoInitialize, interface=S.IAoInitialize).Initialize(
+    estado = CreateObject(S.AoInitialize, interface=S.IAoInitialize).Initialize(
         S.esriLicenseProductCodeAdvanced)
+    # Sin licencia Advanced no se aborta (puede bastar la de arcpy), pero si
+    # luego falla algo, el error lo dice (`_nota_licencia`).
+    _inicializado["sin_licencia"] = None if estado in (
+        S.esriLicenseCheckedOut, S.esriLicenseAlreadyInitialized) else estado
     _inicializado["ok"] = True
+
+
+def _nota_licencia():
+    """Coletilla para el error de una capa si ArcGIS no dio la licencia."""
+    estado = _inicializado.get("sin_licencia")
+    if estado is None:
+        return u""
+    return (u". Ademas, ArcGIS no dio la licencia Advanced (estado %s): qml2lyr "
+            u"solo funciona con ArcGIS Desktop %s y su licencia"
+            % (estado, _VERSION_ARCGIS))
 
 
 def _mods():
@@ -1393,7 +1458,8 @@ def _emitir_capa_segura(capa, ruta_dato, ruta_salida, dir_tmp):
                 "avisos": list(capa.avisos)}
     except Exception as e:
         return {"ok": False, "nombre": capa.nombre,
-                "error": _texto_error(e), "tipo_error": type(e).__name__,
+                "error": _texto_error(e) + _nota_licencia(),
+                "tipo_error": type(e).__name__,
                 "avisos": list(capa.avisos)}
 
 
@@ -1405,8 +1471,10 @@ def _dir_tmp_por_defecto(dir_tmp):
     if dir_tmp:
         return dir_tmp, False
     import tempfile
-    return (os.path.join(tempfile.gettempdir(),
-                         "qml2lyr_tmp_%d" % os.getpid()), True)
+    # En unicode: gettempdir() da BYTES y, con un %TEMP% con tilde, juntarlos
+    # despues con un nombre unicode reventaba (R-19).
+    return (os.path.join(_u(tempfile.gettempdir()),
+                         u"qml2lyr_tmp_%d" % os.getpid()), True)
 
 
 def _limpiar_dir_tmp(dir_tmp, avisos):
@@ -1576,10 +1644,23 @@ _PLANTILLA_MXD = (u"MapTemplates\\Standard Page Sizes\\ISO (A) Page Sizes"
 
 
 def _plantilla_por_defecto():
-    key = _winreg.OpenKey(_winreg.HKEY_LOCAL_MACHINE,
-                          r"SOFTWARE\Wow6432Node\ESRI\Desktop10.5")
-    return os.path.join(_u(_winreg.QueryValueEx(key, "InstallDir")[0]),
-                        _PLANTILLA_MXD)
+    return os.path.join(_dir_instalacion(), _PLANTILLA_MXD)
+
+
+def _error_de_plantilla(plantilla):
+    """Por que no vale la plantilla, o None. Se mira ANTES de convertir: hasta
+    la v0.6.0 fallaba despues de emitir todas las capas, y sin JSON (R-19)."""
+    import arcpy
+    if not os.path.isfile(plantilla):
+        return u"la plantilla no existe: %s" % plantilla
+    try:
+        marcos = arcpy.mapping.ListDataFrames(
+            arcpy.mapping.MapDocument(plantilla))
+    except Exception as e:
+        return u"ArcGIS no puede abrir la plantilla %s: %s" % (
+            plantilla, _texto_error(e))
+    return None if marcos else \
+        u"la plantilla %s no tiene ningun marco de datos" % plantilla
 
 
 def _arbol_qgs(raiz):
@@ -1648,7 +1729,9 @@ def _lyr_grupo_vacio(dir_tmp):
 
 
 def _raster_rgb(ml):
-    """El <maplayer> es un raster RGB (multibandcolor)?"""
+    """El <maplayer> es un raster RGB (multibandcolor) de fichero?"""
+    if ml.findtext("provider") not in (None, u"gdal"):
+        return False
     rr = ml.find("pipe/rasterrenderer")
     return rr is not None and rr.get("type") == "multibandcolor"
 
@@ -1802,6 +1885,21 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
 
     `agrupar_wms` ("grupo", "proyecto" o None): junta en una capa las WMS del
     mismo servicio (`_plan_agrupar_wms`). Sin el, el .mxd es el de siempre."""
+    dir_tmp, propio = _dir_tmp_por_defecto(dir_tmp)
+    sobrantes = []
+    try:
+        resultado = _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp,
+                                agrupar_wms)
+    finally:
+        # Tambien si algo revienta: no dejar el temporal atras.
+        if propio:
+            _limpiar_dir_tmp(dir_tmp, sobrantes)
+    resultado["avisos"].extend(sobrantes)
+    return resultado
+
+
+def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
+    """El trabajo de `emitir_mxd`, con el directorio temporal ya decidido."""
     import arcpy
     import parser_qgis
     resultado = {"ok": False, "modo": "mxd", "entrada": ruta_qgz,
@@ -1825,9 +1923,12 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
                           "tipo_error": type(e).__name__})
         return resultado
     plantilla = plantilla or _plantilla_por_defecto()
+    mala = _error_de_plantilla(plantilla)
+    if mala:
+        resultado.update({"error": mala, "tipo_error": "PlantillaNoValida"})
+        return resultado
     dir_lyr = os.path.splitext(ruta_mxd)[0] + u"_lyr"
     resultado["dir_lyr"] = dir_lyr
-    dir_tmp, propio = _dir_tmp_por_defecto(dir_tmp)
     if not os.path.isdir(dir_tmp):
         os.makedirs(dir_tmp)
 
@@ -2011,8 +2112,6 @@ def emitir_mxd(ruta_qgz, ruta_mxd, plantilla=None, remap=None, dir_tmp=None,
         return resultado
     finally:
         mxd = None  # suelta el documento (py2: no se puede `del` aqui)
-        if propio:
-            _limpiar_dir_tmp(dir_tmp, avisos)
 
     # Verificacion REABRIENDO lo guardado: lo que cuenta es el fichero.
     m2 = arcpy.mapping.MapDocument(ruta_mxd)
@@ -2093,11 +2192,31 @@ def _lyr_primer_nivel(ruta_mxd, dir_lyr, n_plantilla):
         del mxd
 
 
+#: Claves del JSON con texto para el usuario, que puede citar un origen de
+#: datos. Las de rutas (`salida`, `dato`...) no se tocan: son el contrato.
+_CLAVES_DE_TEXTO = (u"error", u"motivo", u"avisos", u"servicio")
+
+
+def _sin_credenciales(obj, es_texto=False):
+    """Quita contrasenas de los textos del resultado (ver
+    `parser_qgis.sin_credenciales`). Cinturon: el error de una capa PostGIS ya
+    no lleva la URI, pero uno de arcpy o de un servicio podria citarla."""
+    import parser_qgis
+    if isinstance(obj, dict):
+        return dict((k, _sin_credenciales(v, k in _CLAVES_DE_TEXTO))
+                    for k, v in obj.items())
+    if isinstance(obj, list):
+        return [_sin_credenciales(v, es_texto) for v in obj]
+    if es_texto and isinstance(obj, unicode):
+        return parser_qgis.sin_credenciales(obj)
+    return obj
+
+
 def _imprimir_json(obj):
     """JSON utf-8 por stdout. `_unicodizar` es el cinturon: aunque algo entre
     en bytes al dict de resultado, aqui ya no puede reventar el json.dumps."""
-    texto = json.dumps(_unicodizar(obj), ensure_ascii=False, indent=2,
-                       sort_keys=True)
+    texto = json.dumps(_sin_credenciales(_unicodizar(obj)), ensure_ascii=False,
+                       indent=2, sort_keys=True)
     if isinstance(texto, bytes):
         texto = texto.decode("utf-8", "replace")
     sys.stdout.write(texto.encode("utf-8") + "\n")
@@ -2159,6 +2278,27 @@ def _leer_args_json(ruta):
     return datos
 
 
+def _responder(modo, entrada, salida, rc_fallo, funcion):
+    """Ejecuta un modo del contrato e imprime SIEMPRE un JSON -> exit code.
+
+    Una excepcion que no sea de una capa salia como traceback con el stdout
+    vacio, y el plugin ensenaba «JSON no valido» (R-19). El traceback sigue
+    yendo a stderr."""
+    try:
+        _comprobar_version()
+        resultado = funcion()
+    except Exception as e:
+        if not isinstance(e, VersionNoSoportada):
+            traceback.print_exc(file=sys.stderr)
+        resultado = {"ok": False, "modo": modo, "entrada": entrada,
+                     "error": _texto_error(e), "tipo_error": type(e).__name__,
+                     "capas": [], "avisos": []}
+        if modo == "mxd":
+            resultado.update({"salida": salida, "omitidas": []})
+    _imprimir_json(resultado)
+    return 0 if resultado.get("ok") else rc_fallo
+
+
 def _main(argv):
     import argparse
     # py2.7 entrega argv en bytes de la codepage ANSI: se decodifica ANTES de
@@ -2211,11 +2351,10 @@ def _main(argv):
             reglas = [parser_qgis.parse_remap(r) for r in args.remap]
         except ValueError as e:
             p.error(_texto_error(e).encode("utf-8"))
-        resultado = emitir_mxd(args.posicionales[0], args.posicionales[1],
-                               plantilla=args.plantilla, remap=reglas,
-                               agrupar_wms=args.agrupar_wms)
-        _imprimir_json(resultado)
-        return 0 if resultado.get("ok") else 2
+        qgz, salida = args.posicionales
+        return _responder("mxd", qgz, salida, 2, lambda: emitir_mxd(
+            qgz, salida, plantilla=args.plantilla, remap=reglas,
+            agrupar_wms=args.agrupar_wms))
 
     if args.args_json:
         if args.posicionales:
@@ -2242,20 +2381,17 @@ def _main(argv):
                                 "tipo_error": "ValueError", "capas": [],
                                 "omitidas": [], "avisos": []})
                 return 2
-            resultado = emitir_mxd(datos["qgz"], datos["salida"],
-                                   plantilla=datos.get("plantilla"),
-                                   remap=reglas, dir_tmp=datos.get("dir_tmp"),
-                                   agrupar_wms=datos.get("agrupar_wms"))
-            _imprimir_json(resultado)
-            return 0 if resultado.get("ok") else 2
-        resultado = emitir_qml(datos["qml"], datos.get("dato"),
-                               datos["salida"],
-                               nombre=datos.get("nombre"),
-                               defquery=datos.get("defquery"),
-                               dir_tmp=datos.get("dir_tmp"),
-                               servicio=datos.get("servicio"))
-        _imprimir_json(resultado)
-        return 0 if resultado.get("ok") else 1
+            return _responder(
+                "mxd", datos["qgz"], datos["salida"], 2, lambda: emitir_mxd(
+                    datos["qgz"], datos["salida"],
+                    plantilla=datos.get("plantilla"), remap=reglas,
+                    dir_tmp=datos.get("dir_tmp"),
+                    agrupar_wms=datos.get("agrupar_wms")))
+        return _responder(
+            "qml", datos["qml"], datos["salida"], 1, lambda: emitir_qml(
+                datos["qml"], datos.get("dato"), datos["salida"],
+                nombre=datos.get("nombre"), defquery=datos.get("defquery"),
+                dir_tmp=datos.get("dir_tmp"), servicio=datos.get("servicio")))
 
     if args.batch:
         if len(args.posicionales) != 2:
@@ -2265,18 +2401,15 @@ def _main(argv):
             reglas = [parser_qgis.parse_remap(r) for r in args.remap]
         except ValueError as e:
             p.error(_texto_error(e).encode("utf-8"))
-        resultado = emitir_qgz(args.posicionales[0], args.posicionales[1],
-                               remap=reglas)
-        _imprimir_json(resultado)
-        return 0 if resultado.get("ok") else 2
+        qgz, salida = args.posicionales
+        return _responder("qgz", qgz, salida, 2,
+                          lambda: emitir_qgz(qgz, salida, remap=reglas))
 
     if len(args.posicionales) != 3:
         p.error("modo .qml: <estilo.qml> <ruta_dato> <salida.lyr>")
     qml, dato, salida = args.posicionales
-    resultado = emitir_qml(qml, dato, salida, nombre=args.nombre,
-                           defquery=args.defquery)
-    _imprimir_json(resultado)
-    return 0 if resultado.get("ok") else 1
+    return _responder("qml", qml, salida, 1, lambda: emitir_qml(
+        qml, dato, salida, nombre=args.nombre, defquery=args.defquery))
 
 
 if __name__ == "__main__":

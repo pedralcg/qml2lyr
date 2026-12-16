@@ -85,7 +85,9 @@ un emisor `.lyrx` (ArcGIS Pro) en el futuro sin tocar el parser.
 
 `emisor.py` tiene `__main__`. El plugin QGIS (py3) lo invoca con el py2.7
 de ArcGIS y lee **JSON por stdout** (los errores de arcpy van a stderr, no lo
-contaminan). Tres modos:
+contaminan). Responde **siempre** con JSON, también ante una excepción
+inesperada (`_responder`; el traceback va a stderr), y quita contraseñas de
+errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
 - **Recomendado, y el que usa siempre el plugin**: `emisor.py --args-json
   <args.json>` — fichero **UTF-8**. Clave `modo`: `"qml"` (por defecto: `qml`,
   `salida` y `dato` **o** `servicio` —el `source()` de una capa WMS/WMTS viva—,
@@ -214,6 +216,21 @@ es un WMTS contra la URL base.
   (`_valores_del_dato`) y añade como referencia los que difieren del de QGIS
   solo por redondeo (relativo 1e-9). QGIS tampoco casa del todo consigo mismo:
   al recargar su `.qml` en una GDB, `0.1+0.2` no casa con `"0.3"`.
+- **Ancho 0** (medido 2026-12-16 a 96 y 300 dpi): QGIS pinta 1 px; ArcMap, nada
+  si `Width = 0` y 1 px con cualquier ancho mínimo. Se emite 0,01 pt
+  (`_ANCHO_PT_HAIRLINE`). El borde de un marcador sigue saliendo sin borde y con
+  aviso (decisión del 2026-09-20).
+- **`cross`/`cross2`**: QGIS usa solo el trazo. En ArcMap la cruz es una línea
+  de 1 px de `Color`, y `OutlineSize` la engorda **por los dos lados**: el grosor
+  de QGIS sale con un contorno del mismo color y la MITAD del ancho.
+- **`SymbolByFeature` con un renderer de cortes** da `E_FAIL`, no un símbolo
+  nulo, para un valor fuera de ellos. ArcMap no lo dibuja (render).
+- **El origen de una capa PostGIS lleva la contraseña**, y puede contener `|`:
+  no partirlo ni citarlo en un mensaje. `_exigir_proveedor` la rechaza antes.
+- **`tempfile.gettempdir()` da bytes en py2.7**: pasarlo por `_u` antes de
+  juntarlo con un nombre unicode, o revienta con un `%TEMP%` con tilde.
+- **Solo ArcGIS 10.5** (decisión de Pedro, 2026-12-13): `_comprobar_version`
+  en el emisor y `rutas.py` en el plugin dicen qué versión hay.
 - **Trazo discontinuo con ancho ≥ 2 pt: ArcMap lo dibuja CONTINUO** (medido por
   render). El patrón de `esriSimpleLineStyle` está en unidades de dispositivo y
   lo tapa el grosor de la pluma. Se emite el estilo pedido y **se avisa**.
@@ -451,8 +468,12 @@ es un WMTS contra la URL base.
   fixtures. Es lo que corre el CI. El CI comprueba además que `parser_qgis`
   **importa en Python 3** (`python -W error`): nada de literales `ur""`, y las
   barras de las regex escapadas (`u"\\s"`).
-- **`tests/test_plugin_informe.py`** y **`tests/test_plugin_datos.py`** — py3 sin
-  QGIS (CI `plugin (py3)`): el informe del `.mxd` y la resolución del dato.
+- **`tests/test_plugin_informe.py`**, **`test_plugin_datos.py`** y
+  **`test_plugin_rutas.py`** — py3 sin QGIS (CI `plugin (py3)`): el informe del
+  `.mxd`, la resolución del dato y el mensaje de versión de ArcGIS.
+- **`tests/test_empaquetar.py`** — py3 (CI): el empaquetador aborta con un tag
+  que no casa o con código en una subcarpeta de `src/` (ni él ni `deploy.ps1`
+  la copiarían).
 - **QGIS 4**: `metadata.txt` declara `qgisMaximumVersion=4.99` (sin ella el máximo
   implícito es 3.99 y QGIS 4 no carga el plugin). `deploy.ps1 -Qgis 4` despliega
   al perfil `QGIS4`. Medido el 2026-12-13 en QGIS 4.0.0 / Qt 6.8.1 sin interfaz:
@@ -463,7 +484,9 @@ es un WMTS contra la URL base.
   en `tmp/regresion_qml/`, salidas en `out/qml/` (ambos en `.gitignore`). Para el
   modo posicional codifica los argumentos a la codepage ANSI a mano: es lo que
   Windows entrega a un py2.7 lanzado desde el py3 del plugin. El `stdout` se
-  decodifica **en estricto** a propósito.
+  decodifica **en estricto** a propósito. Vacía `out/qml/` al empezar y
+  `_lanzar` borra el `.lyr` de destino: un caso no puede pasar con un fichero
+  viejo.
 - **Fixtures**: en `tests/fixtures/`. **Todos** los escribe **QGIS de verdad**
   (`tests/generar_fixtures_qgis.py`, necesita antes los datos de
   `run_regresion_qml.py`). Nunca escribir uno a mano: si QGIS escribiera algo

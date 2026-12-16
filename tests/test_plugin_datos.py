@@ -34,6 +34,7 @@ CASOS = [
     (u"C:\\d\\x.gpkg|layername=t12_2_Art12Polygons_12.1", None),
     (u"C:\\d\\x.gpkg", None),
     (u"C:\\d\\x.sqlite|layername=montes", None),
+    (u"PG:host=h user=u password=secreta", None),
 ]
 
 

@@ -284,19 +284,24 @@ def test_batch_qgz(fallos):
     if not isinstance(resultado.get(u"Hitos flecha"), SimbologiaNoSoportada):
         fallos.append(u"'Hitos flecha' deberia fallar: %r"
                       % resultado.get(u"Hitos flecha"))
-    rios = resultado.get(u"Solo rios")
-    if isinstance(rios, list):
-        _igual(fallos, rios[0].defquery, u"\"TIPO\" = 'rio'",
-               u"def-query por |subset=")
-        _igual(fallos, rios[0].datasource.replace(u"\\", u"/"),
-               u"../../tmp/regresion_qml/lineas.shp", u"ruta relativa")
-    gpkg = resultado.get(u"Zonas GPKG")
-    if isinstance(gpkg, list):
-        if not gpkg[0].datasource.endswith(u"zonas.gpkg\\main.zonas"):
-            fallos.append(u"GeoPackage mal resuelto: %s" % gpkg[0].datasource)
-    zonas = resultado.get(u"Zonas por tipo")
-    if isinstance(zonas, list):
-        _igual(fallos, zonas[0].opacidad, 0.5, u"opacidad de 'Zonas por tipo'")
+    # Sin esto, una capa que revienta se saltaba sus comprobaciones y el test
+    # pasaba (medido en la revision del 2026-12-09).
+    rotas = [n for n in (u"Solo rios", u"Zonas GPKG", u"Zonas por tipo",
+                         u"Paleta") if not isinstance(resultado.get(n), list)]
+    if rotas:
+        fallos.append(u"capas que deberian convertir: %r"
+                      % [(n, resultado.get(n)) for n in rotas])
+        return
+    rios = resultado[u"Solo rios"]
+    _igual(fallos, rios[0].defquery, u"\"TIPO\" = 'rio'",
+           u"def-query por |subset=")
+    _igual(fallos, rios[0].datasource.replace(u"\\", u"/"),
+           u"../../tmp/regresion_qml/lineas.shp", u"ruta relativa")
+    gpkg = resultado[u"Zonas GPKG"]
+    if not gpkg[0].datasource.endswith(u"zonas.gpkg\\main.zonas"):
+        fallos.append(u"GeoPackage mal resuelto: %s" % gpkg[0].datasource)
+    _igual(fallos, resultado[u"Zonas por tipo"][0].opacidad, 0.5,
+           u"opacidad de 'Zonas por tipo'")
 
 
 def test_datasource_y_campos(fallos):
@@ -673,6 +678,107 @@ def test_multicapa_linea_marcador(fallos):
         _igual(fallos, [(c.forma, c.rgb) for c in s.capas],
                [("circulo", (228, 26, 28)), ("cuadrado", (255, 255, 255))],
                u"capas del marcador (circulo abajo)")
+
+
+def test_rgb_transparente(fallos):
+    """(R-11) QGIS 3.44.15: RGB con el negro transparente. Hasta la v0.6.0,
+    TypeError crudo: la entrada de tres valores no lleva min ni max."""
+    capa = _qml("raster_rgb_transparente.qml")[0]
+    _igual(fallos, capa.renderer.bandas, (1, 2, 3), u"bandas")
+    avisos = [a for a in capa.avisos if u"0, 0, 0" in a]
+    _igual(fallos, len(avisos), 1, u"aviso del color oculto (%r)" % capa.avisos)
+
+
+def test_marcador_cruz(fallos):
+    """(R-12) QGIS 3.44.15: cross y cross2 se pintan SOLO con el trazo. El
+    contorno de ArcMap engorda la cruz por los dos lados: la mitad del ancho."""
+    capa = _qml("marcador_cruz.qml")[0]
+    clases = dict((c.valor, c.simbolo) for c in capa.renderer.clases)
+    azul = (0, 0, 255)
+    cruz, equis = clases[u"hito"], clases[u"vertice"]
+    _igual(fallos, (cruz.forma, cruz.rgb, cruz.contorno_rgb),
+           ("cruz", azul, azul), u"cruz")
+    _cerca(fallos, cruz.contorno_pt, 0.8 * MM2PT / 2, u"medio trazo")
+    _igual(fallos, (equis.forma, equis.rgb, equis.contorno_pt),
+           ("equis", azul, 0.0), u"equis de trazo 0: 1 px, sin engordar")
+    if any(u"SIN borde" in a for a in capa.avisos):
+        fallos.append(u"aviso que no aplica a una cruz: %r" % capa.avisos)
+    for opciones, que in (({"outline_style": "no"}, u"trazo apagado"),
+                          ({"outline_color": "0,0,255,0"}, u"trazo de alfa 0")):
+        opts = {"name": "cross", "color": "255,0,0,255", "size": "4",
+                "outline_color": "0,0,255,255", "outline_width": "0.4"}
+        opts.update(opciones)
+        s = parser_qgis._marcador_desde_opts(opts, [])
+        _igual(fallos, (s.rgb, s.contorno_rgb), (None, None),
+               u"%s: invisible, como en QGIS" % que)
+
+
+def test_ancho_cero(fallos):
+    """(R-13) QGIS 3.44.15: ancho 0 es 1 px. ArcMap no pinta un ancho 0 y
+    pinta de 1 px uno minimo."""
+    linea = _simbolo(_qml("linea_ancho_cero.qml")[0])
+    _igual(fallos, (linea.style, linea.width_pt), ("solid", 0.01), u"linea")
+    contorno = _simbolo(_qml("contorno_ancho_cero.qml")[0]).contorno
+    _igual(fallos, (contorno.style, contorno.width_pt), ("solid", 0.01),
+           u"contorno")
+
+
+def test_graduado(fallos):
+    """QGIS 3.44.15: graduatedSymbol -> cortes, colores y etiquetas."""
+    for origen in ("gdb", "shp"):
+        r = _qml("graduado_%s.qml" % origen)[0].renderer
+        _igual(fallos, (type(r).__name__, r.campo), ("RendererGraduado", u"D"),
+               u"renderer")
+        _igual(fallos, [(c.inferior, c.superior, c.label, c.simbolo.rgb)
+                        for c in r.rangos],
+               [(-1.0, 0.5, u"-1 a 0.5", (255, 255, 178)),
+                (0.5, 1.5, u"0.5 a 1.5", (253, 141, 60)),
+                (1.5, 3.0, u"1.5 a 3", (189, 0, 38))], u"intervalos")
+
+
+def test_wmts_pnoa_url_qgis(fallos):
+    """(R-14) QGIS 3.44.15: el aviso de que ArcMap no dibuja el WMTS pnoa-ma
+    salta con la URL que guarda una conexion de QGIS y con http; con otro
+    WMTS del IGN, no."""
+    ruta = os.path.join(RAIZ, "tests", "fixtures", "wmts_pnoa_url_qgis.qgz")
+    avisa = {}
+    for ml in parser_qgis._raiz_qgs(ruta).iter("maplayer"):
+        if ml.findtext("layername"):
+            capa = parser_qgis.parse_maplayer(ml)[0]
+            avisa[ml.findtext("layername")] = any(
+                u"NO se dibuja" in a for a in capa.avisos)
+    _igual(fallos, avisa, {u"PNOA conexion": True, u"PNOA http": True,
+                           u"IGN base": False}, u"aviso por capa")
+
+
+def test_postgis_sin_contrasena(fallos):
+    """(R-21) QGIS 3.44.15: una capa PostGIS se rechaza por su proveedor y el
+    mensaje no lleva nada de la URI. Y el filtro de credenciales, en las
+    formas en que las escriben QGIS y OGR."""
+    ruta = os.path.join(RAIZ, "tests", "fixtures", "postgis.qgz")
+    ml = [m for m in parser_qgis._raiz_qgs(ruta).iter("maplayer")
+          if m.findtext("layername") == u"Montes PostGIS"][0]
+    try:
+        parser_qgis.parse_maplayer(ml)
+        fallos.append(u"una capa PostGIS deberia rechazarse")
+    except SimbologiaNoSoportada as e:
+        texto = unicode(e)
+        if u"postgres" not in texto or u"secreta" in texto \
+                or u"prueba" in texto or u"lector" in texto:
+            fallos.append(u"mensaje de la capa PostGIS: %s" % texto)
+    limpia = getattr(parser_qgis, "sin_credenciales", lambda t: t)
+    for texto, esperado in (
+            (u"host=h password='a|b\\'c d' key='id'",
+             u"host=h password=*** key='id'"),
+            (u"PG:host=h password=abc user=u", u"PG:host=h password=*** user=u"),
+            (u"password='cortada por un |", u"password=***"),
+            (u"url=http://x/wms&password=abc&username=u",
+             u"url=http://x/wms&password=***&username=u"),
+            (u"http://ana:clave@servidor/wms", u"http://***@servidor/wms"),
+            (u"https://t/{z}.png?apikey=abc&x=1",
+             u"https://t/{z}.png?apikey=***&x=1"),
+            (u"C:\\datos\\password.shp", u"C:\\datos\\password.shp")):
+        _igual(fallos, limpia(texto), esperado, u"sin credenciales")
 
 
 TESTS = [(n, f) for n, f in sorted(globals().items())

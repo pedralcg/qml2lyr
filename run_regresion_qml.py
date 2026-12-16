@@ -238,11 +238,32 @@ def _arg_como_windows(arg):
     return arg
 
 
-def _lanzar(argv):
-    """Lanza emisor.py como SUBPROCESO -> (returncode, stdout, stderr) bytes."""
+def _borrar_salida_previa(argv):
+    """Borra el .lyr que la llamada va a escribir. Sin esto, un caso que no
+    mire `ok` volcaba el .lyr de la pasada ANTERIOR y pasaba aunque el emisor
+    fallara (medido en la revision del 2026-12-09). Un .mxd no se toca: que
+    no se sobrescriba es parte de lo que se prueba."""
+    salidas = [a for a in argv if a.lower().endswith(u".lyr")]
+    if argv and argv[0] == u"--args-json":
+        f = open(argv[1], "rb")
+        try:
+            salidas.append(json.loads(f.read().decode("utf-8")).get("salida"))
+        finally:
+            f.close()
+    for salida in salidas:
+        if salida and salida.lower().endswith(u".lyr") \
+                and os.path.isfile(salida):
+            os.remove(salida)
+
+
+def _lanzar(argv, entorno=None):
+    """Lanza emisor.py como SUBPROCESO -> (returncode, stdout, stderr) bytes.
+    `entorno`: variables que cambian respecto a las de este proceso."""
+    _borrar_salida_previa(argv)
     cmd = [sys.executable, EMISOR] + [_arg_como_windows(a) for a in argv]
     proc = subprocess.Popen(cmd, cwd=SRC, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+                            stderr=subprocess.PIPE,
+                            env=dict(os.environ, **(entorno or {})))
     salida, error = proc.communicate()
     return proc.returncode, salida, error
 
@@ -292,6 +313,7 @@ def _color_por_entidad(ruta_lyr):
     import emisor
     emisor._init_arcobjects()
     D, CA = emisor._mods()
+    from comtypes import COMError
     import comtypes.gen.esriGeoDatabase as G
     lf = emisor._nobj(CA.LayerFile, CA.ILayerFile)
     lf.Open(ruta_lyr)
@@ -302,9 +324,17 @@ def _color_por_entidad(ruta_lyr):
     rend.PrepareFilter(fc, filtro)
     cursor = fc.Search(filtro, False)
     colores = []
+    # Con un renderer de cortes, un valor fuera de ellos no da un simbolo nulo
+    # sino un E_FAIL; ArcMap no lo dibuja (medido por render, `caso_graduado`).
+    es_cortes = emisor._qi(rend, CA.IClassBreaksRenderer) is not None
     entidad = cursor.NextFeature()
     while entidad:
-        simbolo = rend.SymbolByFeature(entidad)
+        try:
+            simbolo = rend.SymbolByFeature(entidad)
+        except COMError:
+            if not es_cortes:
+                raise
+            simbolo = None
         if not simbolo:
             colores.append(None)
         else:
@@ -504,6 +534,8 @@ def caso_tramas_densas(fallos):
     solo_a = _salida(u"tramas_densas_A.lyr")
     rc, out, err = _lanzar([os.path.join(DIR_QML, u"tramas_densas.qml"),
                             SHP_POLIGONOS, solo_a, u"--defquery", u"TIPO = 'A'"])
+    _igual(fallos, (rc, (_json_estricto(out, fallos) or {}).get("ok")),
+           (0, True), u"tramas_densas con def-query")
     azul, rojo, blanco = _cobertura_sobre_rojo(
         solo_a, (31, 120, 180), _salida(u"tramas_densas.png"))
     if abs(azul - 0.375) > 0.015 or blanco > 0.001 or rojo < 0.5:
@@ -1120,6 +1152,7 @@ def caso_etiquetas(fallos):
     rc, out, err = _lanzar([os.path.join(DIR_QML, u"etiquetas_expresion.qml"),
                             FC_NULOS, lyr])
     capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+    _igual(fallos, (rc, capa.get("ok")), (0, True), u"etiquetas_expresion")
     etiquetas = lyr_dump.dump_lyr(lyr).get("etiquetas") or [{}]
     _igual(fallos, (etiquetas[0].get("expresion"), etiquetas[0].get("tamano")),
            (u'[G] & " - " & [R]', 8.504), u"etiqueta por concatenacion")
@@ -2202,6 +2235,219 @@ def caso_args_json_plugin(fallos):
                           % (nombre, texto, rc, error))
 
 
+def caso_raster_rgb_transparente(fallos):
+    """(R-11) RGB con el negro transparente: hasta la v0.6.0, TypeError y sin
+    .lyr. Sale con sus colores y avisando de que ArcMap no oculta el negro."""
+    lyr = _salida(u"rgb_transparente.lyr")
+    rc, out, err = _lanzar([os.path.join(DIR_QML, u"raster_rgb_transparente.qml"),
+                            RASTER_RGB, lyr])
+    datos = _json_estricto(out, fallos) or {}
+    capa = (datos.get("capas") or [{}])[0]
+    if not capa.get("ok"):
+        fallos.append(u"no convirtio: %r" % datos)
+        return
+    if not any(u"0, 0, 0" in a for a in capa.get("avisos") or []):
+        fallos.append(u"sin aviso del color oculto: %r" % capa.get("avisos"))
+    _igual(fallos, lyr_dump.dump_lyr(lyr).get("renderer"), {
+        u"tipo": u"raster_rgb", u"bandas": [1, 2, 3], u"estirado": u"ninguno"},
+        u"renderer")
+
+
+def caso_marcador_cruz(fallos):
+    """(R-12) cross/cross2: solo el trazo. Hasta la v0.6.0 salia la cruz del
+    color del relleno (rojo) con halo del trazo (azul). Grosor medido a 300
+    dpi contra QGIS 3.44.15 con trazos de 0 / 0,2 / 0,4 / 0,8 mm:
+    1 / 3 / 5 / 9 px en QGIS y 1 / 2 / 4 / 10 en ArcMap."""
+    lyr = _salida(u"marcador_cruz.lyr")
+    rc, out, err = _lanzar([os.path.join(DIR_QML, u"marcador_cruz.qml"),
+                            SHP_PUNTOS, lyr])
+    _igual(fallos, (rc, (_json_estricto(out, fallos) or {}).get("ok")),
+           (0, True), u"conversion")
+    clases = dict((c["valor"], c["simbolo"])
+                  for c in lyr_dump.dump_lyr(lyr)["renderer"]["clases"])
+    azul = {"rgb": [0, 0, 255], "transparencia": 255, "nulo": False}
+    _igual(fallos, clases.get(u"hito"), {
+        "tipo": "SimpleMarker", "estilo": "cruz", "color": azul,
+        "tamanyo_pt": 28.346, "contorno": True, "contorno_color": azul,
+        "contorno_pt": 1.134}, u"cruz de 0,8 mm")
+    _igual(fallos, clases.get(u"vertice"), {
+        "tipo": "SimpleMarker", "estilo": "equis", "color": azul,
+        "tamanyo_pt": 28.346, "contorno": False}, u"equis de ancho 0")
+    png = _salida(u"marcador_cruz.png")
+    azules = _pixeles_de_color(lyr, (0, 0, 255), png)
+    rojos = _pixeles_de_color(lyr, (255, 0, 0), png)
+    if azules < 100 or rojos:
+        fallos.append(u"render: %d px azules y %d rojos (debe haber 0)"
+                      % (azules, rojos))
+
+
+def caso_ancho_cero(fallos):
+    """(R-13) Linea y contorno de ancho 0: QGIS los dibuja de 1 px y ArcMap,
+    hasta la v0.6.0, nada. Con un ancho minimo ArcMap pinta 1 px (medido a 96
+    y a 300 dpi)."""
+    for nombre, dato in ((u"linea_ancho_cero", SHP_LINEAS),
+                         (u"contorno_ancho_cero", SHP_POLIGONOS)):
+        lyr = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                dato, lyr])
+        _igual(fallos, (rc, (_json_estricto(out, fallos) or {}).get("ok")),
+               (0, True), nombre)
+        simbolo = lyr_dump.dump_lyr(lyr)["renderer"]["simbolo"]
+        _igual(fallos, (simbolo.get("contorno") or simbolo).get("ancho_pt"),
+               0.01, u"%s: ancho" % nombre)
+        pixeles = _pixeles_de_color(lyr, (0, 0, 255), _salida(nombre + u".png"))
+        if pixeles < 100:
+            fallos.append(u"%s no se dibuja: %d px" % (nombre, pixeles))
+
+
+#: Color que QGIS 3.44.15 da a cada entidad de `decimales` con el graduado
+#: (impreso por el generador `qml_graduado`). 1.5 cae justo en un corte y va a
+#: la clase de abajo; -2.75 queda por debajo del primero y no se dibuja.
+COLORES_QGIS_GRADUADO = [u"#fd8d3c", u"#bd0026", u"#ffffb2", u"#fd8d3c",
+                         u"#ffffb2", None]
+
+
+def caso_graduado(fallos):
+    """Graduado de punta a punta, en GDB y en shapefile: cortes, etiquetas y
+    simbolos en el .lyr, y el color que ArcMap da a cada entidad."""
+    for origen, dato in ((u"gdb", FC_DECIMALES), (u"shp", SHP_DECIMALES)):
+        lyr = _salida(u"graduado_%s.lyr" % origen)
+        rc, out, err = _lanzar([os.path.join(DIR_QML, u"graduado_%s.qml"
+                                             % origen), dato, lyr])
+        datos = _json_estricto(out, fallos)
+        if rc or not datos or not datos.get("ok"):
+            fallos.append(u"%s no convirtio: %r / %s" % (origen, datos, err[:300]))
+            continue
+        rend = lyr_dump.dump_lyr(lyr).get("renderer") or {}
+        _igual(fallos, (rend.get("tipo"), rend.get("campo"), rend.get("minimo")),
+               ("cortes", u"D", -1.0), u"%s: renderer" % origen)
+        _igual(fallos, [(c["corte_superior"], c["label"],
+                         c["simbolo"]["color"]["rgb"],
+                         c["simbolo"]["contorno_pt"]) for c in rend["clases"]],
+               [(0.5, u"-1 a 0.5", [255, 255, 178], 0.567),
+                (1.5, u"0.5 a 1.5", [253, 141, 60], 1.134),
+                (3.0, u"1.5 a 3", [189, 0, 38], 1.701)], u"%s: clases" % origen)
+        _igual(fallos, _color_por_entidad(lyr), COLORES_QGIS_GRADUADO,
+               u"%s: color por entidad" % origen)
+        # La que queda bajo el primer corte no se dibuja; las demas, si.
+        fuera = _salida(u"graduado_%s_fuera.lyr" % origen)
+        rc, out, err = _lanzar([os.path.join(DIR_QML, u"graduado_%s.qml"
+                                             % origen), dato, fuera,
+                                u"--defquery", u"D < -1"])
+        _igual(fallos, rc, 0, u"%s: con def-query" % origen)
+        negro = [_pixeles_de_color(ruta, (0, 0, 0), _salida(
+            u"graduado_%s_%d.png" % (origen, i)), 60)
+            for i, ruta in enumerate((lyr, fuera))]
+        if not negro[0] or negro[1]:
+            fallos.append(u"%s: px de contorno %d (todas) y %d (solo la de "
+                          u"fuera; debe ser 0)" % (origen, negro[0], negro[1]))
+
+
+QGZ_POSTGIS = os.path.join(RAIZ, "tests", "fixtures", "postgis.qgz")
+
+
+def caso_postgis_sin_contrasena(fallos):
+    """(R-21) La contrasena de una capa PostGIS no sale del emisor, ni por
+    stdout ni por stderr, en --batch y en --mxd. Hasta la v0.6.0 el error
+    DatoNoEncontrado copiaba la URI entera. La otra capa sale igual."""
+    import shutil
+    carpeta = os.path.join(DIR_OUT, "postgis")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    for argv in ([u"--batch", QGZ_POSTGIS, carpeta],
+                 [u"--mxd", QGZ_POSTGIS, os.path.join(carpeta, u"p.mxd")]):
+        rc, out, err = _lanzar(argv)
+        datos = _json_estricto(out, fallos) or {}
+        for trozo in (b"secreta", b"prueba", b"lector"):
+            if trozo in out or trozo in err:
+                fallos.append(u"%s: la salida lleva '%s'"
+                              % (argv[0], trozo.decode("ascii")))
+        capas = dict((c.get("nombre"), c) for c in datos.get("capas") or [])
+        _igual(fallos, (capas.get(u"Montes PostGIS") or {}).get("ok"), False,
+               u"%s: PostGIS" % argv[0])
+        if u"postgres" not in ((capas.get(u"Montes PostGIS") or {})
+                               .get("error") or u""):
+            fallos.append(u"%s: el error no dice que es PostGIS: %r"
+                          % (argv[0], capas.get(u"Montes PostGIS")))
+        _igual(fallos, (capas.get(u"Rios") or {}).get("ok"), True,
+               u"%s: la capa de fichero" % argv[0])
+
+
+def caso_mxd_fallos_json(fallos):
+    """(R-19) --mxd responde SIEMPRE con JSON. Con una plantilla que no existe
+    (o que no es un .mxd) se dice antes de convertir nada; con un %TEMP% no
+    ASCII funciona. Hasta la v0.6.0, traceback y stdout vacio."""
+    import shutil
+    carpeta = os.path.join(DIR_OUT, "mxd_fallos")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    temporal = os.path.join(carpeta, u"José")
+    os.makedirs(temporal)
+    falsa = os.path.join(carpeta, u"falsa.mxd")
+    open(falsa, "wb").write(b"no soy un mxd")
+    entorno = {"TEMP": _arg_como_windows(temporal),
+               "TMP": _arg_como_windows(temporal)}
+    for plantilla in (os.path.join(carpeta, u"no_existe.mxd"), falsa):
+        rc, out, err = _lanzar([u"--mxd", QGZ_MAYUSCULAS,
+                                os.path.join(carpeta, u"a.mxd"),
+                                u"--plantilla", plantilla], entorno)
+        datos = _json_estricto(out, fallos) or {}
+        _igual(fallos, (rc, datos.get("ok"), datos.get("tipo_error")),
+               (2, False, u"PlantillaNoValida"), os.path.basename(plantilla))
+        if os.path.basename(plantilla) not in (datos.get("error") or u""):
+            fallos.append(u"el error no nombra la plantilla: %r"
+                          % datos.get("error"))
+        _igual(fallos, os.path.isdir(os.path.join(carpeta, u"a_lyr")), False,
+               u"no convierte nada antes de mirar la plantilla")
+    mxd = os.path.join(carpeta, u"b.mxd")
+    rc, out, err = _lanzar([u"--mxd", QGZ_MAYUSCULAS, mxd], entorno)
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (rc, datos.get("ok"), os.path.isfile(mxd)), (0, True, True),
+           u"--mxd con TEMP con tilde (%s)" % err[-300:].decode("utf-8",
+                                                                "replace"))
+    _igual(fallos, [n for n in os.listdir(temporal) if n.startswith(u"qml2lyr")],
+           [], u"temporales sin borrar")
+
+
+def _main_en_proceso(argv):
+    """emisor._main en ESTE proceso, con el stdout capturado."""
+    import StringIO
+    import emisor
+    antes, sys.stdout = sys.stdout, StringIO.StringIO()
+    try:
+        rc = emisor._main(argv)
+        return rc, sys.stdout.getvalue()
+    finally:
+        sys.stdout = antes
+
+
+def caso_version_arcgis(fallos):
+    """Solo ArcMap 10.5 (decision del 2026-12-13): sin su clave de registro, o
+    con el Python de otra version, el JSON lo dice. Hasta la v0.6.0 era un
+    `[Error 2]` sin version. No hay 10.8 donde medir: se simula."""
+    import emisor
+    args = [os.path.join(DIR_QML, "poligono_simple.qml"), SHP_POLIGONOS,
+            _salida(u"version.lyr")]
+    casos = ((u"sin ArcGIS 10.5", "_VERSION_ARCGIS", u"10.4"),
+             (u"Python de otra version", "_PREFIJO_PYTHON",
+              u"C:\\Python27\\ArcGIS10.8"))
+    for que, atributo, valor in casos:
+        original = getattr(emisor, atributo)
+        setattr(emisor, atributo, valor)
+        try:
+            rc, out = _main_en_proceso(args)
+        finally:
+            setattr(emisor, atributo, original)
+        datos = _json_estricto(out, fallos) or {}
+        _igual(fallos, (rc, datos.get("ok"), datos.get("tipo_error")),
+               (1, False, u"VersionNoSoportada"), que)
+        if u"ArcGIS Desktop" not in (datos.get("error") or u""):
+            fallos.append(u"%s: mensaje poco claro: %r" % (que, datos))
+    rc, out = _main_en_proceso(args)
+    _igual(fallos, (rc, (_json_estricto(out, fallos) or {}).get("ok")),
+           (0, True), u"con la 10.5, como siempre")
+
+
 def caso_parser_sin_arcobjects(fallos):
     """(8) Lo que se puede comprobar sin ArcObjects: campos unicode, mensajes
     neutros y resolucion de rutas multicapa."""
@@ -2312,13 +2558,23 @@ CASOS = [
     ("mxd_agrupar_wms", caso_mxd_agrupar_wms),
     ("mxd_agrupar_wms_casos", caso_mxd_agrupar_wms_casos),
     ("args_json_plugin", caso_args_json_plugin),
+    ("raster_rgb_transparente", caso_raster_rgb_transparente),
+    ("marcador_cruz", caso_marcador_cruz),
+    ("ancho_cero", caso_ancho_cero),
+    ("graduado", caso_graduado),
+    ("postgis_sin_contrasena", caso_postgis_sin_contrasena),
+    ("mxd_fallos_json", caso_mxd_fallos_json),
+    ("version_arcgis", caso_version_arcgis),
     ("parser_sin_arcobjects", caso_parser_sin_arcobjects),
 ]
 
 
 def main(argv):
-    if not os.path.isdir(DIR_OUT):
-        os.makedirs(DIR_OUT)
+    # Salidas limpias: ningun caso puede pasar con un fichero de otra pasada.
+    if os.path.isdir(DIR_OUT):
+        import shutil
+        shutil.rmtree(unicode(DIR_OUT))  # unicode: hay nombres con Ω
+    os.makedirs(DIR_OUT)
     casos = CASOS
     if argv:
         casos = [c for c in CASOS if c[0] in argv]
