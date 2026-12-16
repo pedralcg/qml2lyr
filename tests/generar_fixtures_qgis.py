@@ -633,6 +633,33 @@ def qml_etiquetas_no_traducible():
     _guardar_qml(capa, "etiquetas_no_traducible.qml")
 
 
+def qml_etiquetas_bloqueo_sombra_fondo():
+    """(R-17) Modo «Bloqueo» (`drawLabels="0"`: QGIS no pinta la etiqueta, solo
+    reserva su sitio) y, en otro estilo, etiqueta con sombra y fondo."""
+    from qgis.core import (Qgis, QgsTextBackgroundSettings,
+                           QgsTextShadowSettings, QgsVectorLayerSimpleLabeling)
+    capa = _vectorial("poligonos.shp", "Etiquetas en bloqueo")
+    _etiquetar(capa, "TIPO", False, 10, Qgis.RenderUnit.Points, "#123456")
+    ajustes = capa.labeling().settings()
+    ajustes.drawLabels = False
+    capa.setLabeling(QgsVectorLayerSimpleLabeling(ajustes))
+    _guardar_qml(capa, "etiquetas_bloqueo.qml")
+
+    capa = _vectorial("poligonos.shp", "Etiquetas con sombra y fondo")
+    _etiquetar(capa, "TIPO", False, 10, Qgis.RenderUnit.Points, "#123456")
+    ajustes = capa.labeling().settings()
+    formato = ajustes.format()
+    sombra = QgsTextShadowSettings()
+    sombra.setEnabled(True)
+    formato.setShadow(sombra)
+    fondo = QgsTextBackgroundSettings()
+    fondo.setEnabled(True)
+    formato.setBackground(fondo)
+    ajustes.setFormat(formato)
+    capa.setLabeling(QgsVectorLayerSimpleLabeling(ajustes))
+    _guardar_qml(capa, "etiquetas_sombra_fondo.qml")
+
+
 def _rgb(nombre_fichero, bandas, realces, raster="rgb.tif"):
     """RGB sobre rgb.tif (8 bits) o rgb16.tif (16 bits). `realces`: por
     banda, None (sin realce) o (algoritmo, minimo, maximo)."""
@@ -1616,6 +1643,7 @@ GENERADORES = {
     "etiquetas_simples": qml_etiquetas_simples,
     "etiquetas_expresion": qml_etiquetas_expresion,
     "etiquetas_no_traducible": qml_etiquetas_no_traducible,
+    "etiquetas_bloqueo_sombra_fondo": qml_etiquetas_bloqueo_sombra_fondo,
     "batch_sintetico": qgz_batch_sintetico,
     "batch_remap": qgz_batch_remap,
     "nombres_mayusculas": qgz_nombres_mayusculas,

@@ -23,7 +23,9 @@ No se convierten y así se decidió en el kickoff / ADR-001:
   viajan**: la colocación de QGIS, el etiquetado **por reglas**, las
   expresiones con funciones (`upper()`...), las propiedades *data-defined*, las
   sombras y los fondos. En esos casos la capa sale igual, sin etiquetas o con
-  el valor fijo, y se avisa.
+  el valor fijo, y se avisa (la sombra y el fondo, desde la v0.8.0). Las
+  etiquetas en modo **Bloqueo**, que QGIS no pinta, tampoco salen en el `.lyr`;
+  hasta la v0.7.0 ArcMap las pintaba.
 - **Rule-based por expresión arbitraria**, geometry-generators, data-defined
   properties, expresiones. Solo se soporta el rule-based que se traduce a
   def-query simple (un `.lyr` por regla). Una propiedad **data-defined activa**

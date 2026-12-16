@@ -2247,6 +2247,12 @@ def _etiquetado(elem, avisos):
     if estilo is None:
         avisos.append(u"etiquetado sin <text-style>: el .lyr sale sin etiquetar")
         return None
+    rend = settings.find("rendering")
+    if rend is not None and rend.get("drawLabels") == "0":
+        # Modo «Bloqueo»: la etiqueta reserva su sitio pero no se pinta (R-17).
+        avisos.append(u"etiquetas en modo «Bloqueo»: QGIS no las pinta, solo "
+                      u"aparta las de otras capas; el .lyr sale sin etiquetar")
+        return None
     expresion = _expresion_etiqueta(estilo.get("fieldName"),
                                     estilo.get("isExpression") == "1", avisos)
     if expresion is None:
@@ -2278,8 +2284,13 @@ def _etiquetado(elem, avisos):
     if alfa != 255 or float(estilo.get("textOpacity") or 1) < 1:
         avisos.append(u"texto de etiqueta semitransparente: ArcMap lo pinta "
                       u"opaco")
+    for etiqueta_xml, atributo, que in (("shadow", "shadowDraw", u"sombra"),
+                                        ("background", "shapeDraw", u"fondo")):
+        detalle = estilo.find(etiqueta_xml)
+        if detalle is not None and detalle.get(atributo) == "1":
+            avisos.append(u"etiquetas con %s: no se traslada, el .lyr lleva "
+                          u"solo el texto y su halo" % que)
     escala_min, escala_max = 0.0, 0.0
-    rend = settings.find("rendering")
     if rend is not None and rend.get("scaleVisibility") == "1":
         # GOTCHA (medido en QGIS 3.44.12, 2026-09-25): en el XML de etiquetas
         # los nombres van AL REVES que en la API. `scaleMax` es el

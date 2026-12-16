@@ -1166,6 +1166,22 @@ def caso_etiquetas(fallos):
     _igual(fallos, lyr_dump.dump_lyr(lyr).get("etiquetas"), None,
            u"sin etiquetas si la expresion no se traduce")
 
+    # (R-17) Modo «Bloqueo»: QGIS no pinta la etiqueta; hasta la v0.7.0 el
+    # .lyr si. La sombra y el fondo no viajan, pero la etiqueta sale.
+    for nombre, con_etiqueta, textos in (
+            (u"etiquetas_bloqueo", False, (u"Bloqueo",)),
+            (u"etiquetas_sombra_fondo", True, (u"sombra", u"fondo"))):
+        lyr = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                SHP_POLIGONOS, lyr])
+        capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+        _igual(fallos, (rc, capa.get("ok")), (0, True), nombre)
+        _igual(fallos, bool(lyr_dump.dump_lyr(lyr).get("etiquetas")),
+               con_etiqueta, u"%s: etiquetas en el .lyr" % nombre)
+        for texto in textos:
+            if not any(texto in a for a in capa.get("avisos") or []):
+                fallos.append(u"%s: falta el aviso de %s" % (nombre, texto))
+
 
 # Color que QGIS 3.44.12 da al centro de cada celda de rgb.tif (fila, columna)
 # con cada fixture, leido del render (2026-09-25).

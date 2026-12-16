@@ -713,6 +713,26 @@ def test_marcador_cruz(fallos):
                u"%s: invisible, como en QGIS" % que)
 
 
+def test_etiquetas_bloqueo_sombra_fondo(fallos):
+    """(R-17) QGIS 3.44.15: en modo «Bloqueo» QGIS no pinta la etiqueta, y el
+    .lyr tampoco; la sombra y el fondo se pierden y se avisa. Una etiqueta
+    normal no lleva ninguno de esos avisos."""
+    capa = _qml("etiquetas_bloqueo.qml")[0]
+    _igual(fallos, capa.etiquetado, None, u"modo Bloqueo: sin etiquetas")
+    if not any(u"Bloqueo" in a for a in capa.avisos):
+        fallos.append(u"no avisa del modo Bloqueo: %r" % capa.avisos)
+    capa = _qml("etiquetas_sombra_fondo.qml")[0]
+    if capa.etiquetado is None:
+        fallos.append(u"con sombra y fondo la etiqueta tiene que salir")
+    for que in (u"sombra", u"fondo"):
+        if not any(que in a for a in capa.avisos):
+            fallos.append(u"no avisa de: %s (%r)" % (que, capa.avisos))
+    normales = _qml("etiquetas_simples.qml")[0].avisos
+    if any(p in a for a in normales
+           for p in (u"Bloqueo", u"sombra", u"fondo")):
+        fallos.append(u"una etiqueta normal avisa de mas: %r" % normales)
+
+
 def test_ancho_cero(fallos):
     """(R-13) QGIS 3.44.15: ancho 0 es 1 px. ArcMap no pinta un ancho 0 y
     pinta de 1 px uno minimo."""
