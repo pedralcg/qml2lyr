@@ -1,6 +1,7 @@
 [general]
 name=qml2lyr
-qgisMinimumVersion=3.22
+# 3.44 es la version mas antigua en la que se ha probado el plugin.
+qgisMinimumVersion=3.44
 # Sin esta clave el maximo implicito es 3.99 y QGIS 4 no carga el plugin.
 qgisMaximumVersion=4.99
 supportsQt6=True
