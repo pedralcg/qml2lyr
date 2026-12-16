@@ -5,7 +5,7 @@
 > tiempo real como `aviso` en el JSON del emisor y el plugin lo muestra en la UI.
 > Este documento consolida esos avisos.
 >
-> Última revisión: 2026-11-27 (v0.5.0) · Referencia técnica: `CLAUDE.md` del repo.
+> Última revisión: 2026-12-16 (v0.7.0) · Referencia técnica: `CLAUDE.md` del repo.
 
 ## 1. Fuera del alcance del MVP (no-gos, por diseño)
 
@@ -61,12 +61,27 @@ No se convierten y así se decidió en el kickoff / ADR-001:
   hay, no se emite. Su símbolo no se lee, así que uno sin equivalente no tumba
   la capa.
 
-## 2. Tipos de dato que el plugin rechaza (avisa y sale)
+## 2. Tipos de dato: qué se convierte y qué se rechaza
+
+Vale lo mismo para el plugin (clic derecho en la capa) y para los modos
+`--batch` y `--mxd`.
+
+### Se rechazan (aviso, y la capa no sale)
 
 El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
 
-- **Capas de memoria, PostGIS, WFS**: sin fichero → no convertibles.
-- **WMS** (solo modo `--batch`, desde 2026-09-25): sale un `.lyr` de servicio
+- **Capas de memoria, PostGIS, WFS** y cualquier otra sin fichero, también una
+  base de datos abierta por OGR (`PG:…`): no convertibles. El mensaje dice el
+  proveedor y **no** el origen: hasta la v0.6.0, el error de una capa PostGIS en
+  un `.qgz` copiaba la URI con la **contraseña** al JSON y al informe del plugin.
+  Además, todo error o aviso pasa por un filtro de credenciales.
+- **Otros contenedores multicapa** (`.kml|layername=…`, `.sqlite`…): se rechazan
+  con mensaje claro; hay que exportar a shapefile.
+- **Teselas XYZ**, salvo las que son un WMTS (ver abajo).
+
+### Se convierten, con condiciones
+
+- **WMS** (desde 2026-09-25): sale un `.lyr` de servicio
   (`WMSMapLayer`) con **encendidas solo las subcapas que QGIS pide en
   `layers=`** (o todo lo que cuelga de un grupo pedido); el resto, apagado. Se
   casa por el **nombre** WMS, no por el título que muestra ArcMap. Viajan la
@@ -75,7 +90,7 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   avisa). Convertir **necesita red**: la conexión lee el `GetCapabilities`.
   Una subcapa que el servicio ya no ofrece se avisa; si no queda ninguna, la
   capa falla.
-- **WMTS** (solo `--batch`, desde 2026-09-25): sale un `.lyr` con un
+- **WMTS** (desde 2026-09-25): sale un `.lyr` con un
   `WMTSLayer` con la capa, la **matriz de teselas**, el estilo y el formato que
   pide QGIS. Necesita red, como el WMS. Probado con el `mapa-raster` del IGN.
 - **Teselas XYZ**: se rechazan diciendo qué son (ArcMap 10.5 no tiene ese tipo
@@ -88,7 +103,9 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   IGN: pide y recibe las teselas correctas y la vista sale en blanco). No es la
   conversión: con el mismo código, `mapa-raster` e `ign-base` del IGN y el
   World Imagery de Esri sí se dibujan. Desde la v0.5.1 se avisa y se propone la
-  alternativa, el **WMS** del PNOA (`https://www.ign.es/wms-inspire/pnoa-ma`).
+  alternativa, el **WMS** del PNOA (`https://www.ign.es/wms-inspire/pnoa-ma`);
+  desde la v0.7.0 el aviso salta también con la URL que guarda una conexión de
+  QGIS (`…/pnoa-ma?request=GetCapabilities&service=WMTS`) y con `http`.
   Para comprobar un WMTS no vale un export de arcpy, que no dibuja ninguno: hay
   que mirarlo en un ArcMap abierto. La forma **REST**
   (`…/wmts/1.0.0/capa/estilo/matriz/{z}/{y}/{x}.jpg`) no dice dónde está el
@@ -109,8 +126,6 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   dataset**, que manda a buscar el fallo donde no está. Medido el 2026-09-21
   (el mismo GPKG con el punto cambiado por `_` abre sin problema); desde esa
   fecha se detecta antes y se avisa diciendo que hay que renombrar la tabla.
-- **Otros contenedores multicapa** (`.kml|layername=…`, `.sqlite`…): se rechazan
-  con mensaje claro; hay que exportar a shapefile.
 - **Definition query**: **ya no se pierde**. Viaja por `subsetString()` de la
   capa viva (plugin) o por el `|subset=` del datasource (batch), y se combina
   con la de cada regla cuando el renderer es rule-based. Desde el 2026-09-21
@@ -129,7 +144,9 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
 - No viajan: el **título** del proyecto (arcpy no lo guarda), el **orden de
   dibujado propio** (se dibuja en el orden del árbol, y se avisa), los temas de
   mapa, los marcadores ni las composiciones.
-- Si la plantilla ya trae capas, se conservan debajo (y se avisa).
+- Si la plantilla ya trae capas, se conservan debajo (y se avisa). Una
+  plantilla que no existe o que ArcGIS no abre se rechaza **antes** de convertir
+  nada (`PlantillaNoValida`).
 - **Agrupar las capas WMS del mismo servicio** (opción `--agrupar-wms`, desde
   el 2026-10-10; por defecto no se agrupa). Un `WMSMapLayer` de ArcMap arrastra
   el **catálogo entero** del servicio y al abrir el `.mxd` cada capa WMS pide su
@@ -257,7 +274,14 @@ símbolo más fiel posible y **avisa** de la pérdida:
   menor) y en ArcMap es fijo. **Unidades de mapa** (`MapUnit`,
   `RenderMetersInMapUnits`) y **pulgadas** se rechazan: un tamaño en unidades
   de mapa no tiene equivalente en un símbolo de `.lyr`.
-- **Borde de marcador con ancho 0**: en QGIS es un *hairline* (1 px) y sí se ve.
+- **Línea o contorno de ancho 0**: QGIS los dibuja de 1 px. ArcMap no pinta un
+  ancho 0, así que desde la v0.7.0 se emiten con 0,01 pt, que ArcMap dibuja
+  también de 1 px (medido a 96 y a 300 dpi). Hasta la v0.6.0 no se veían, y sin
+  aviso.
+- **`cross` y `cross2`**: QGIS los dibuja **solo con el trazo**, y desde la
+  v0.7.0 el `.lyr` también: del color del trazo y con su grosor (medido a 300
+  dpi, ±1 px). Hasta la v0.6.0 salían del color del relleno con halo del trazo.
+- **Borde de marcador con ancho 0** (las demás formas): en QGIS es un *hairline* (1 px) y sí se ve.
   ArcMap no tiene hairline y un ancho mínimo inventado engordaría el símbolo a
   cualquier escala de impresión → el `.lyr` sale **sin borde** y se avisa
   (decisión 2026-09-20; la solución es poner un ancho explícito en QGIS).
@@ -348,7 +372,9 @@ símbolo más fiel posible y **avisa** de la pérdida:
   algoritmo; la rampa son 256 tramos cortos con los extremos calculados en RGB.
   Hasta la v0.5.0 se usaba en silencio el algoritmo LabLCh, y un gris medio de
   QGIS (128) salía 99 en ArcMap.
-- **Ocultación por combinación RGB**: ArcMap no la soporta (se avisa).
+- **Color RGB transparente** (p. ej. el negro del marco de una ortofoto): el
+  `.lyr` no lo reproduce, sale opaco y se avisa diciendo qué color es. Hasta la
+  v0.6.0 la capa no se convertía (`TypeError`).
 
 ## 4. Datos malformados (se saltan, no se inventan)
 
@@ -361,6 +387,8 @@ símbolo más fiel posible y **avisa** de la pérdida:
 
 - **Doble dependencia dura**: la máquina necesita **QGIS y ArcGIS Desktop 10.5**.
   El plugin no funciona en equipos sin ArcGIS 10.5 (el emisor es ArcObjects/py2.7).
+  **Solo la 10.5**: con otra versión (10.6-10.8) o con su Python, el error lo
+  dice y nombra la versión encontrada.
 - **Rutas absolutas**: el emisor abre el dato por su ruta. Si el shapefile/GeoTIFF
   se mueve, el `.lyr` apunta a la ruta ABSOLUTA con la que se generó (comportamiento
   de ArcMap, no del motor).
