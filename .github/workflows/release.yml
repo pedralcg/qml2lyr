@@ -23,7 +23,12 @@ jobs:
           python-version: "3.12"
       - name: Empaquetar
         id: zip
-        run: echo "ruta=$(python plugin/empaquetar.py --tag "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+        # En varias lineas a proposito: dentro de un `echo` con $(...) el fallo
+        # de empaquetar.py se perdia y el paso quedaba en verde (R-28).
+        run: |
+          ruta=$(python plugin/empaquetar.py --tag "$GITHUB_REF_NAME")
+          test -f "$ruta"
+          echo "ruta=$ruta" >> "$GITHUB_OUTPUT"
       - name: Publicar el release con el zip
         env:
           GH_TOKEN: ${{ github.token }}

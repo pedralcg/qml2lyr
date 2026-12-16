@@ -58,6 +58,13 @@ def _ficheros_plugin():
 
 
 def _ficheros_motor():
+    # Tampoco deploy.ps1 entra en subcarpetas (copia src/*.py): un subpaquete
+    # en src/ se quedaria fuera del plugin sin que nadie lo notara.
+    for base, _, ficheros in os.walk(DIR_SRC):
+        if base != DIR_SRC and any(f.endswith(".py") for f in ficheros):
+            sys.exit("src/ tiene codigo en una subcarpeta que no entraria en "
+                     "el zip: %s. Muevelo a src/, o ensena a empaquetar.py y a "
+                     "deploy.ps1 a copiarlo" % os.path.relpath(base, DIR_SRC))
     for f in sorted(os.listdir(DIR_SRC)):
         if f.endswith(".py"):
             yield os.path.join(DIR_SRC, f), os.path.join("qml2lyr", "motor", f)
