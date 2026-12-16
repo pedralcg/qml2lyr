@@ -8,6 +8,10 @@ Sin imports de QGIS a proposito: asi lo prueba el CI en Python puro
 """
 
 import os
+import re
+
+#: Conexiones a base de datos que OGR abre como si fueran una ruta.
+_RE_BASE_DE_DATOS = re.compile(u"(?i)^(PG|MySQL|MSSQL|OCI|ODBC|MongoDB):")
 
 
 def resolver_dato(source):
@@ -27,6 +31,12 @@ def resolver_dato(source):
     2026-09-21). El motor ya lo avisaba en batch; el plugin lo dejaba pasar
     y el usuario veia el ERROR 000732 de arcpy.
     """
+    if _RE_BASE_DE_DATOS.match(source):
+        # Sin ensenar el origen: lleva la contrasena.
+        return None, (
+            u"El origen de esta capa es una conexión a base de datos (%s), no "
+            u"un fichero que ArcMap pueda abrir por su ruta.\n\nExpórtala a "
+            u"shapefile o GeoPackage." % source.split(u":")[0])
     trozos = source.split(u"|")
     ruta = trozos[0]
     layername = None
