@@ -2706,6 +2706,35 @@ def caso_mxd_verificacion_fallida(fallos):
            (u"SalidaExiste", False), u"el .mxd de otro no es de esta pasada")
 
 
+def caso_reglas_con_funciones(fallos):
+    """(R-16) Reglas con funciones de QGIS. En shapefile y GDB arcpy fallaba
+    con ERROR 000358; en GeoPackage era peor: SQLite toma `$area` por un
+    parametro vacio y la regla salia `ok` y sin entidades. Lo que solo acepta
+    algun formato llega a arcpy, y el error dice que filtro es."""
+    for dato, formato in ((SHP_POLIGONOS, u"shp"), (GPKG_CAPA, u"gpkg")):
+        rc, out, err = _lanzar([u"--args-json", _escribir_args(
+            "args_funciones.json", {
+                u"qml": os.path.join(DIR_QML, "reglas_con_funciones.qml"),
+                u"dato": dato, u"salida": _salida(u"fun_%s.lyr" % formato)})])
+        capas = (_json_estricto(out, fallos) or {}).get("capas") or []
+        _igual(fallos, [(c["nombre"], c["ok"]) for c in capas],
+               [(u"Minusculas", True), (u"Area", False), (u"Regex", False),
+                (u"Ilike", False), (u"Variable", False), (u"Literal", True),
+                (u"Resto", False)], formato)
+        for c in capas:
+            if not c["ok"] and (c.get("tipo_error") != u"SimbologiaNoSoportada"
+                                or u"000358" in c["error"]):
+                fallos.append(u"%s %s: %r" % (formato, c["nombre"], c))
+    rc, out, err = _lanzar([
+        os.path.join(DIR_QML, "poligono_simple.qml"), SHP_POLIGONOS,
+        _salida(u"coalesce.lyr"), u"--defquery", u"coalesce(\"TIPO\",'') = 'A'"])
+    c = ((_json_estricto(out, fallos) or {}).get("capas") or [{}])[0]
+    if c.get("ok") or c.get("tipo_error") != u"SimbologiaNoSoportada" or \
+            u"no acepta el filtro" not in (c.get("error") or u"") or \
+            u"coalesce(" not in c["error"]:
+        fallos.append(u"filtro que el shapefile no admite: %r" % c)
+
+
 def caso_menores_r23(fallos):
     """(R-23) Errores de arcpy sin mojibake, nombre en un .qml por reglas sin
     etiqueta, --mxd con una salida que no es .mxd y args-json con BOM."""
@@ -2931,6 +2960,7 @@ CASOS = [
     ("extremos_uniones", caso_extremos_uniones),
     ("raster_ajuste_color", caso_raster_ajuste_color),
     ("mxd_verificacion_fallida", caso_mxd_verificacion_fallida),
+    ("reglas_con_funciones", caso_reglas_con_funciones),
     ("menores_r23", caso_menores_r23),
     ("reglas_no_pisa", caso_reglas_no_pisa),
     ("version_arcgis", caso_version_arcgis),

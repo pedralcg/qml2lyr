@@ -421,6 +421,9 @@ class CapaEstilo(object):
         # avisos: degradaciones conscientes (p.ej. symbol-layers descartados).
         # Nunca silenciosas: el llamador las imprime o las devuelve en su JSON.
         self.avisos = avisos if avisos is not None else []
+        # Por que no se puede emitir (texto), si ya se sabe al leer el estilo;
+        # el resto de capas del mismo estilo si se emiten. None = adelante.
+        self.rechazo = None
         # Capa de servicio (WMS): ServicioWMS. Sin dato de fichero ni renderer.
         self.servicio = None
         # Niveles de simbolo de QGIS: cada simbolo lleva su `nivel`.

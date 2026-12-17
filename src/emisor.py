@@ -1153,6 +1153,14 @@ def _apuntar_a_banda(rl, banda):
     rl.CreateFromDataset(_qi_exig(bandas.Item(banda - 1), G.IRasterDataset))
 
 
+def _formato_de_dato(ruta):
+    for extension, nombre in ((u".shp", u"shapefile"), (u".gdb", u"geodatabase"),
+                              (u".gpkg", u"GeoPackage")):
+        if extension in ruta.lower():
+            return nombre
+    return os.path.basename(ruta)
+
+
 def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     """Genera un .lyr desde una CapaEstilo del modelo.
 
@@ -1160,6 +1168,8 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     datasources relativos del .qgs es responsabilidad del llamador (fase F4).
     Una capa de servicio (WMS) no tiene dato: `ruta_dato` se ignora.
     """
+    if capa_estilo.rechazo:
+        raise SimbologiaNoSoportada(capa_estilo.rechazo)
     _init_arcobjects()
     if isinstance(getattr(capa_estilo, "servicio", None), ServicioWMTS):
         return _emitir_wmts(capa_estilo, ruta_lyr_salida)
@@ -1228,8 +1238,16 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         with _paso(u"abrir el raster"):
             arcpy.MakeRasterLayer_management(ruta_dato, tmp_layer)
     elif capa_estilo.defquery:
-        arcpy.MakeFeatureLayer_management(ruta_dato, tmp_layer,
-                                          capa_estilo.defquery)
+        try:
+            arcpy.MakeFeatureLayer_management(ruta_dato, tmp_layer,
+                                              capa_estilo.defquery)
+        except arcpy.ExecuteError as e:
+            if u"000358" not in _texto_error(e):
+                raise
+            raise SimbologiaNoSoportada(
+                u"ArcMap no acepta el filtro «%s» en este dato (%s): cada "
+                u"formato admite unas funciones y unos operadores distintos"
+                % (capa_estilo.defquery, _formato_de_dato(ruta_dato)))
     else:
         arcpy.MakeFeatureLayer_management(ruta_dato, tmp_layer)
     arcpy.SaveToLayerFile_management(tmp_layer, base, "ABSOLUTE")
@@ -1575,7 +1593,7 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
                 _nombre_fichero(capa.nombre or (u"regla_%d" % i)), usados)
             salida = u"%s_%s%s" % (base, etiqueta, ext)
         plan.append((capa, salida))
-    existentes = [s for _, s in plan if os.path.exists(s)] \
+    existentes = [s for c, s in plan if not c.rechazo and os.path.exists(s)] \
         if len(plan) > 1 and not sobrescribir else []
     if existentes:
         return {"ok": False, "modo": "qml", "entrada": ruta_qml,

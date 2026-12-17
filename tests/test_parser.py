@@ -814,6 +814,35 @@ def test_wms_tilde(fallos):
         u"con %XX, sin %XX, con un %XX que no es UTF-8 y ASCII")
 
 
+def test_reglas_con_funciones(fallos):
+    """(R-16) QGIS 3.44.15: la regla con algo que arcpy no evalua en ningun
+    formato se rechaza diciendo que es, y con ella el ELSE que la niega. Lo
+    que va dentro de un literal no cuenta."""
+    esperado = {u"Minusculas": None, u"Area": u"$area",
+                u"Regex": u"regexp_match()", u"Ilike": u"ILIKE",
+                u"Variable": u"@layer_name", u"Literal": None,
+                u"Resto": u"'Area'"}
+    capas = _qml("reglas_con_funciones.qml")
+    _igual(fallos, len(capas), len(esperado), u"reglas")
+    for capa in capas:
+        trozo = esperado[capa.nombre]
+        if (capa.rechazo is None) != (trozo is None) or \
+                (trozo or u"") not in (capa.rechazo or u""):
+            fallos.append(u"%s: esperado %r, rechazo %r"
+                          % (capa.nombre, trozo, capa.rechazo))
+    _igual(fallos, [c.rechazo for c in _qml("reglas_funcion_valida.qml")],
+           [None, None], u"lower() y su ELSE")
+    for filtro, malo in (
+            (u"\"N\" ^ 2 > 1", u"^"), (u"\"N\" // 2 = 1", u"//"),
+            (u"\"S\" ~ 'a'", u"~"), (u"\"S\" not ilike 'a'", u"ILIKE"),
+            (u"Left(\"S\", 2) = 'a'", u"Left()"),
+            (u"\"N\" IN (1, 2) AND NOT (\"S\" = 'a')", None),
+            (u"CASE WHEN (\"N\") > 4 THEN (1) ELSE (0) END = 1", None),
+            (u"COALESCE(\"S\", '') = 'a' OR round(\"N\", 1) / 2 = 1", None)):
+        _igual(fallos, parser_qgis._no_evaluable(filtro),
+               [malo] if malo else [], filtro)
+
+
 #: Lo que debe decir el aviso de cada perdida (R-18).
 PERDIDAS = {
     "perdidas_vectorial.qml": (

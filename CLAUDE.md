@@ -361,6 +361,13 @@ es un WMTS contra la URL base.
   paréntesis de expresión) usa la fórmula vieja con aviso. Para saber qué regla
   da QGIS a cada entidad, **`legendKeysForFeature`**: `symbolsForFeature`
   devuelve el símbolo del ELSE en TODAS las entidades.
+- **Filtros de QGIS que arcpy no evalúa** (`_no_evaluable`, medido 2026-12-17 con
+  las 379 funciones en GDB, shapefile y GeoPackage): se rechazan antes de emitir
+  solo los que no acepta NINGÚN formato; el resto llega a arcpy y el emisor
+  traduce su `ERROR 000358`. **En un GeoPackage `$area` y `@var` no fallan**:
+  SQLite los toma por parámetros sin valor y la capa sale vacía. Al añadir una
+  función, medirla en los tres. `!=` solo vale en GeoPackage. Algunas
+  combinaciones de tipos en `nullif()` **tumban el proceso** (segfault de arcpy).
 - **Alfa 0 vectorial** = invisible, no "transparencia parcial": contorno/línea
   → `style="no"`, trama Qt → hueco, relleno de marcador → `rgb=None` (el emisor
   lo pinta `NullColor` con `_color_o_nulo`, solo en marcadores: en el resto un

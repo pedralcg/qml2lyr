@@ -1676,6 +1676,61 @@ def _renderer_raster_banda_unica(rr_elem, tipo, avisos):
     raise SimbologiaNoSoportada(u"rasterrenderer type='%s'" % tipo)
 
 
+#: Funciones de QGIS que arcpy 10.5 acepta en ALGUN formato. Medido el
+#: 2026-12-17: las 379 funciones de QgsExpression.Functions() de QGIS 3.44.15
+#: contra una GDB, un shapefile y un GeoPackage. En los tres: abs, cos, sin,
+#: tan, atan, log, log10, round, floor, lower y upper. Las demas, solo en
+#: alguno (coalesce, no en shapefile; concat, no en GeoPackage; length o
+#: substr, solo en GeoPackage): esas llegan a arcpy, que es quien sabe el
+#: formato, y `emisor` traduce su error.
+_FUNCIONES_ARCPY = frozenset([
+    u"ABS", u"ACOS", u"ASIN", u"ATAN", u"CHAR", u"COALESCE", u"CONCAT",
+    u"COS", u"FLOOR", u"LENGTH", u"LOG", u"LOG10", u"LOWER", u"LTRIM",
+    u"MAX", u"MIN", u"NULLIF", u"REPLACE", u"ROUND", u"RTRIM", u"SIN",
+    u"SOUNDEX", u"SUBSTR", u"TAN", u"TRIM", u"UPPER",
+    # SQL de ArcGIS que no es funcion de QGIS: no se juzga aqui.
+    u"CAST", u"SUBSTRING", u"EXTRACT", u"POSITION", u"CHAR_LENGTH"])
+#: Palabras que pueden ir delante de un parentesis sin ser una funcion.
+_PALABRAS_CASE = frozenset([u"CASE", u"WHEN", u"THEN", u"ELSE", u"END"])
+#: Operadores de QGIS que arcpy no acepta en ningun formato (misma medicion).
+_OPERADORES_NO_ARCPY = frozenset([u"~", u"^", u"//"])
+
+
+def _no_evaluable(filtro):
+    """Lo que usa un filtro de QGIS y arcpy no evalua en ningun formato, en
+    orden y sin repetir; [] si nada (o si no se sabe leer el filtro: entonces
+    decide arcpy).
+
+    `$area` o `@variable` no siempre dan error: en un GeoPackage, SQLite los
+    toma por parametros sin valor y la capa sale VACIA, sin ruido (R-16)."""
+    try:
+        tokens = _tokens_filtro(filtro)
+    except _FiltroNoAnalizable:
+        return []
+    malos = []
+    for k, (tipo, texto, _, fin) in enumerate(tokens):
+        siguiente = tokens[k + 1] if k + 1 < len(tokens) else (None, u"", 0, 0)
+        malo = None
+        if tipo == "palabra" and texto.upper() == u"ILIKE":
+            malo = u"ILIKE"
+        elif tipo == "palabra" and siguiente[0] == "(":
+            if texto.upper() not in _FUNCIONES_ARCPY | _PALABRAS_SQL \
+                    | _PALABRAS_CASE:
+                malo = texto + u"()"
+        elif tipo == "op" and texto.startswith(u"$"):
+            malo = texto
+        elif texto == u"@":
+            malo = u"@" + siguiente[1]
+        elif tipo == "op":
+            if texto == siguiente[1] == u"/" and siguiente[2] == fin:
+                texto = u"//"
+            if texto in _OPERADORES_NO_ARCPY:
+                malo = texto
+        if malo and malo not in malos:
+            malos.append(malo)
+    return malos
+
+
 def _campos_citados(filtro):
     """Nombres de campo entrecomillados en un filtro QGIS, en orden. Solo
     para la formula de respaldo del ELSE (`_defquery_else`)."""
@@ -1990,6 +2045,14 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
     # avisos. Las capas se construyen despues porque cada una se lleva una
     # COPIA de la lista, y un aviso decidido tarde no llegaria a las ya hechas.
     plan = []
+    rechazos = {}  # id(regla) -> por que no se puede emitir
+    for regla in normales:
+        malos = _no_evaluable((regla.get("filter") or u"").strip())
+        if malos:
+            rechazos[id(regla)] = (
+                u"el filtro «%s» usa %s de QGIS, que ArcMap no evalua. Calcula "
+                u"el resultado en un campo y filtra por el"
+                % (regla.get("filter").strip(), u", ".join(malos)))
     for regla in reglas:
         filtro = (regla.get("filter") or u"").strip()
         etiqueta = regla.get("label") or u""
@@ -2006,6 +2069,15 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
                 avisos.append(
                     u"la regla ELSE '%s' es la unica regla activa: se emite sin "
                     u"definition query, que es lo que dibuja QGIS" % etiqueta)
+                plan.append((regla, None))
+                continue
+            culpables = [r for r in normales if id(r) in rechazos]
+            if culpables:
+                rechazos[id(regla)] = (
+                    u"la regla ELSE es lo que no cumple ninguna otra, y ArcMap "
+                    u"no evalua el filtro de %s" % u", ".join(
+                        u"'%s'" % (r.get("label") or r.get("filter"))
+                        for r in culpables))
                 plan.append((regla, None))
                 continue
             plan.append((regla, _defquery_else(filtros_normales, avisos)))
@@ -2027,6 +2099,7 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
             # list(avisos): cada capa se lleva su COPIA. Compartir la lista
             # hacia que un aviso de una regla apareciese en las demas.
             avisos=list(avisos) + avisos_simbolo.get(regla.get("symbol"), [])))
+        capas[-1].rechazo = rechazos.get(id(regla))
     if not capas:
         raise SimbologiaNoSoportada(
             u"RuleRenderer sin ninguna regla que emitir (todas desmarcadas o "

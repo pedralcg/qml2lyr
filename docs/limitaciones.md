@@ -317,6 +317,17 @@ símbolo más fiel posible y **avisa** de la pérdida:
   puede salir en dos `.lyr` o en ninguno. Hasta la v0.5.0, con reglas sobre
   campos distintos, una entidad con un campo nulo podía caer en su regla
   **y** en el ELSE, y ArcMap la dibujaba dos veces.
+- **Reglas con funciones u operadores de QGIS** (desde la v0.8.0): `$area`,
+  `regexp_match()`, `ILIKE`, `^`, `@variable`… ArcMap no los evalúa en ningún
+  formato. Esa regla no se emite y el error dice qué es lo que no se puede
+  evaluar; el **ELSE**, que niega a las demás, tampoco. Las otras reglas salen
+  igual. Hasta la v0.7.0 daban el `ERROR 000358` de arcpy, o algo peor: en un
+  **GeoPackage**, `$area` y `@variable` daban una capa **vacía** sin aviso. La
+  solución es calcular el resultado en un campo y filtrar por él. Medido con las
+  379 funciones de QGIS 3.44.15: valen en los tres formatos `lower`, `upper`,
+  `round`, `floor`, `abs`, `log`, `log10` y las trigonométricas básicas; en
+  alguno, `coalesce`, `concat`, `length`, `trim`, `substr`, `replace`… El
+  operador `!=` solo lo admite el GeoPackage: en los demás hay que escribir `<>`.
 - **Visibilidad por escala de una REGLA** (`scalemindenom`/`scalemaxdenom` en un
   rule-based): se ignora y se avisa. ArcMap solo tiene escalas por capa, y la
   capa ya lleva las suyas (esas **sí** se trasladan).

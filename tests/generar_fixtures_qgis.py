@@ -1183,6 +1183,29 @@ def qgz_batch_wms():
         servidor.shutdown()
 
 
+def qml_reglas_con_funciones():
+    """Reglas con funciones y operadores de QGIS que arcpy no evalua, junto a
+    una que si (`lower`), y un ELSE que las niega (R-16)."""
+    for nombre, filtros in (
+            ("reglas_con_funciones", [
+                ("Minusculas", "lower(\"TIPO\") = 'a'"),
+                ("Area", "$area > 100"),
+                ("Regex", "regexp_match(\"TIPO\", '^A')"),
+                ("Ilike", "\"TIPO\" ILIKE 'a%'"),
+                ("Variable", "@layer_name = 'Zonas'"),
+                ("Literal", "\"TIPO\" = '$area ILIKE left(x) @y'"),
+                ("Resto", "ELSE")]),
+            ("reglas_funcion_valida", [
+                ("Minusculas", "lower(\"TIPO\") = 'a'"), ("Resto", "ELSE")])):
+        capa = _vectorial("poligonos.shp", "Zonas")
+        raiz = QgsRuleBasedRenderer.Rule(None)
+        for etiqueta, filtro in filtros:
+            raiz.appendChild(QgsRuleBasedRenderer.Rule(
+                _relleno("#e41a1c", 0.26), 0, 0, filtro, etiqueta))
+        capa.setRenderer(QgsRuleBasedRenderer(raiz))
+        _guardar_qml(capa, nombre + ".qml")
+
+
 def qml_reglas_sin_etiqueta():
     """Dos reglas, una SIN etiqueta: su .lyr se llama como la capa. Hasta la
     v0.7.0 salia `<base>_sin_nombre.lyr`, con ese nombre en ArcMap (R-23)."""
@@ -1901,6 +1924,7 @@ GENERADORES = {
     "nombres_mayusculas": qgz_nombres_mayusculas,
     "batch_wms": qgz_batch_wms,
     "wms_tilde": qgz_wms_tilde,
+    "reglas_con_funciones": qml_reglas_con_funciones,
     "reglas_sin_etiqueta": qml_reglas_sin_etiqueta,
     "proyecto_mxd": qgz_proyecto_mxd,
     "mxd_wms": qgz_mxd_wms,
