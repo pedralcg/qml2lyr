@@ -2425,6 +2425,96 @@ def caso_mxd_fallos_json(fallos):
            [], u"temporales sin borrar")
 
 
+def _plantilla_con_capas(ruta):
+    """Escribe una plantilla de DOS marcos con capas propias: en el primero,
+    un grupo, un WMS (que en ListLayers sale con todas sus subcapas), una capa
+    con la fuente rota y una suelta que se llama como una del proyecto; en el
+    segundo, una suelta. Necesita el WMS local en marcha."""
+    import arcpy
+    carpeta = os.path.dirname(ruta)
+    lyr_wms = os.path.join(carpeta, u"wms.lyr")
+    fuente = open(os.path.join(DIR_QML, "wms_capa_viva.source.txt"),
+                  "rb").read().decode("utf-8").strip()
+    _lanzar([u"--args-json", _escribir_args(u"args_wms_plantilla.json", {
+        u"qml": os.path.join(DIR_QML, u"wms_capa_viva.qml"),
+        u"servicio": fuente, u"salida": lyr_wms, u"nombre": u"WMS base"})])
+    import emisor
+    emisor._init_arcobjects()
+    grupo_vacio = emisor._lyr_grupo_vacio(carpeta)
+    efimero = os.path.join(carpeta, u"efimero.shp")
+    arcpy.CopyFeatures_management(SHP_PUNTOS, efimero)
+
+    doc = arcpy.mapping.MapDocument(
+        PLANTILLA_MXD.split(u"\\Standard Page Sizes")[0] +
+        u"\\Traditional Layouts\\LandscapeModernInset.mxd")
+    principal, detalle = arcpy.mapping.ListDataFrames(doc)
+    grupo = arcpy.mapping.Layer(grupo_vacio)
+    grupo.name = u"Base"
+    arcpy.mapping.AddLayer(principal, grupo, "BOTTOM")
+    grupo = arcpy.mapping.ListLayers(doc, u"Base", principal)[0]
+    for marco, dentro, dato, nombre in (
+            (principal, grupo, SHP_LINEAS, u"Rios base"),
+            (principal, None, None, u"WMS base"),
+            (principal, None, efimero, u"Rota base"),
+            (principal, None, SHP_POLIGONOS, u"Zonas por tipo"),
+            (detalle, None, SHP_POLIGONOS, u"Localizacion")):
+        capa = arcpy.mapping.Layer(lyr_wms) if dato is None else \
+            arcpy.MakeFeatureLayer_management(dato, nombre).getOutput(0)
+        capa.name = nombre
+        if dentro is None:
+            arcpy.mapping.AddLayer(marco, capa, "BOTTOM")
+        else:
+            arcpy.mapping.AddLayerToGroup(marco, dentro, capa, "BOTTOM")
+    doc.saveACopy(ruta)
+    del doc
+    arcpy.Delete_management(efimero)
+
+
+def caso_mxd_plantilla_con_capas(fallos):
+    """(R-20) --mxd con una plantilla que ya trae capas: quedan DEBAJO de las
+    del proyecto, la verificacion no las confunde (dos marcos, un WMS, una
+    fuente rota de la plantilla) y los .lyr de primer nivel son los del
+    proyecto. Hasta la v0.7.0 quedaban arriba y `lyr_primer_nivel` escribia
+    las de la plantilla y omitia las ultimas del proyecto."""
+    import shutil
+    import arcpy
+    sys.path.insert(0, os.path.join(RAIZ, "tests"))
+    import wms_local
+    carpeta = os.path.join(DIR_OUT, u"mxd_plantilla")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    os.makedirs(carpeta)
+    plantilla = os.path.join(carpeta, u"plantilla.mxd")
+    mxd = os.path.join(carpeta, u"proyecto.mxd")
+    servidor = wms_local.arrancar()
+    try:
+        _plantilla_con_capas(plantilla)
+        rc, out, err = _lanzar([u"--mxd", QGZ_MXD, mxd,
+                                u"--plantilla", plantilla])
+        datos = _json_estricto(out, fallos) or {}
+        doc = arcpy.mapping.MapDocument(mxd)
+        marcos = [[c.name for c in arcpy.mapping.ListLayers(doc, "", df)
+                   if u"\\" not in c.longName]
+                  for df in arcpy.mapping.ListDataFrames(doc)]
+        del doc
+    finally:
+        servidor.shutdown()
+    _igual(fallos, marcos, [
+        [u"Zonas por tipo", u"Grupo A", u"RGB",
+         u"Base", u"WMS base", u"Rota base", u"Zonas por tipo"],
+        [u"Localizacion"]], u"primer nivel de cada marco")
+    _igual(fallos, (rc, datos.get("ok"), datos.get("error")), (0, True, None),
+           u"--mxd con la plantilla con capas")
+    _igual(fallos, [os.path.basename(r) for r in
+                    datos.get("lyr_primer_nivel") or []],
+           [u"01_Zonas_por_tipo.lyr", u"02_Grupo_A.lyr", u"03_RGB.lyr"],
+           u".lyr de primer nivel")
+    avisos = u" | ".join(datos.get("avisos") or [])
+    for trozo in (u"debajo", u"Rota base"):
+        if trozo not in avisos:
+            fallos.append(u"ningun aviso dice '%s': %s" % (trozo, avisos))
+
+
 def _main_en_proceso(argv):
     """emisor._main en ESTE proceso, con el stdout capturado."""
     import StringIO
@@ -2580,6 +2670,7 @@ CASOS = [
     ("graduado", caso_graduado),
     ("postgis_sin_contrasena", caso_postgis_sin_contrasena),
     ("mxd_fallos_json", caso_mxd_fallos_json),
+    ("mxd_plantilla_con_capas", caso_mxd_plantilla_con_capas),
     ("version_arcgis", caso_version_arcgis),
     ("parser_sin_arcobjects", caso_parser_sin_arcobjects),
 ]

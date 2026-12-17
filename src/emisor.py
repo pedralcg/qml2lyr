@@ -1753,20 +1753,41 @@ def _es_rota_esperada(capa_arcpy, remap):
 
 
 def _capas_del_documento(mxd):
-    """Capas y grupos PROPIOS del documento, sin bajar dentro de una capa de
-    servicio (un WMS aparece en ListLayers con todas sus subcapas)."""
+    """Capas y grupos PROPIOS del documento (todos los marcos), sin bajar
+    dentro de una capa de servicio (un WMS aparece en ListLayers con todas sus
+    subcapas). -> [(capa, es_grupo)]."""
     import arcpy
-    servicios, propias = [], []
-    for capa in arcpy.mapping.ListLayers(mxd):
-        nombre = capa.longName
-        if any(nombre.startswith(s + u"\\") for s in servicios):
-            continue
-        es_servicio = capa.supports("SERVICEPROPERTIES") or \
-            getattr(capa, "isServiceLayer", False)
-        if es_servicio:
-            servicios.append(nombre)
-        propias.append((capa, capa.isGroupLayer and not es_servicio))
+    propias = []
+    for marco in arcpy.mapping.ListDataFrames(mxd):
+        servicios = []
+        for capa in arcpy.mapping.ListLayers(mxd, "", marco):
+            nombre = capa.longName
+            if any(nombre.startswith(s + u"\\") for s in servicios):
+                continue
+            es_servicio = capa.supports("SERVICEPROPERTIES") or \
+                getattr(capa, "isServiceLayer", False)
+            if es_servicio:
+                servicios.append(nombre)
+            propias.append((capa, capa.isGroupLayer and not es_servicio))
     return propias
+
+
+def _primer_nivel(mxd, marco):
+    """Capas y grupos de primer nivel de un marco, de arriba a abajo."""
+    import arcpy
+    return [c for c in arcpy.mapping.ListLayers(mxd, "", marco)
+            if u"\\" not in c.longName]
+
+
+def _plantilla_al_final(mxd, marco, n_plantilla):
+    """Baja las `n_plantilla` capas de primer nivel que ya traia la plantilla,
+    que tras `AddLayer(..., "BOTTOM")` quedan ARRIBA, debajo de las del
+    proyecto y en su orden."""
+    import arcpy
+    for _ in range(n_plantilla):
+        capas = _primer_nivel(mxd, marco)
+        if len(capas) > n_plantilla:
+            arcpy.mapping.MoveLayer(marco, capas[-1], capas[0], "AFTER")
 
 
 #: Valores de `agrupar_wms` del modo --mxd (None = no agrupar).
@@ -1977,10 +1998,21 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
 
     mxd = arcpy.mapping.MapDocument(plantilla)
     df = arcpy.mapping.ListDataFrames(mxd)[0]
-    previas = arcpy.mapping.ListLayers(mxd, "", df)
-    if previas:
-        avisos.append(u"la plantilla ya traia %d capas: se conservan debajo"
-                      % len(previas))
+    # Lo que ya traia la plantilla, contado igual que al verificar: en todos
+    # los marcos y sin las subcapas de un WMS. Hasta la v0.7.0 se contaba de
+    # otra forma y la verificacion fallaba sin motivo (R-20).
+    previas_capas = len([c for c, g in _capas_del_documento(mxd) if not g])
+    previas_grupos = len([c for c, g in _capas_del_documento(mxd) if g])
+    n_plantilla = len(_primer_nivel(mxd, df))
+    rotas_plantilla = [c.longName
+                       for c in arcpy.mapping.ListBrokenDataSources(mxd)]
+    if previas_capas or previas_grupos:
+        avisos.append(u"la plantilla ya traia %d capas y %d grupos: se "
+                      u"conservan debajo de las del proyecto"
+                      % (previas_capas, previas_grupos))
+    if rotas_plantilla:
+        avisos.append(u"la plantilla ya traia capas con la fuente rota: %s"
+                      % u", ".join(rotas_plantilla))
     srs, texto_srs = _srs_proyecto(raiz)
     if srs is not None:
         df.spatialReference = srs
@@ -2098,6 +2130,7 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
 
     try:
         poner(_arbol_qgs(raiz), None)
+        _plantilla_al_final(mxd, df, n_plantilla)
         extension = _extension_proyecto(raiz)
         if extension:
             df.extent = arcpy.Extent(*extension)
@@ -2119,7 +2152,9 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
     rotas = arcpy.mapping.ListBrokenDataSources(m2)
     inesperadas = [c.longName for c in rotas
                    if not _es_rota_esperada(c, remap)]
-    n_previas = len(previas)
+    for nombre in rotas_plantilla:  # no son de esta conversion
+        if nombre in inesperadas:
+            inesperadas.remove(nombre)
     verificacion = {
         "capas": len([c for c, grupo in propias if not grupo]),
         "grupos": len([c for c, grupo in propias if grupo]),
@@ -2128,12 +2163,10 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
         "rotas_inesperadas": inesperadas,
         "arbol": [(u"x " if c.visible else u"- ") + c.longName
                   for c, _ in propias]}
-    if n_previas:
-        verificacion["capas_de_la_plantilla"] = n_previas
+    if previas_capas or previas_grupos:
+        verificacion["capas_de_la_plantilla"] = previas_capas + previas_grupos
     del m2
     resultado["verificacion"] = verificacion
-    previas_capas = len([c for c in previas if not c.isGroupLayer])
-    previas_grupos = n_previas - previas_capas
     esperado = {"capas": puestas["capas"] + previas_capas,
                 "grupos": puestas["grupos"] + previas_grupos}
     fallos = []
@@ -2151,7 +2184,6 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
                           "tipo_error": "VerificacionFallida"})
         return resultado
     resultado["ok"] = True
-    n_plantilla = len([c for c in previas if u"\\" not in c.longName])
     try:
         resultado["lyr_primer_nivel"] = _lyr_primer_nivel(ruta_mxd, dir_lyr,
                                                           n_plantilla)
@@ -2175,8 +2207,7 @@ def _lyr_primer_nivel(ruta_mxd, dir_lyr, n_plantilla):
     mxd = arcpy.mapping.MapDocument(ruta_mxd)
     try:
         df = arcpy.mapping.ListDataFrames(mxd)[0]
-        primer_nivel = [c for c in arcpy.mapping.ListLayers(mxd, "", df)
-                        if u"\\" not in c.longName]
+        primer_nivel = _primer_nivel(mxd, df)
         if n_plantilla:
             primer_nivel = primer_nivel[:-n_plantilla]
         rutas = []

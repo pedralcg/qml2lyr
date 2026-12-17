@@ -146,7 +146,10 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
 - No viajan: el **título** del proyecto (arcpy no lo guarda), el **orden de
   dibujado propio** (se dibuja en el orden del árbol, y se avisa), los temas de
   mapa, los marcadores ni las composiciones.
-- Si la plantilla ya trae capas, se conservan debajo (y se avisa). Una
+- Si la plantilla ya trae capas, se conservan **debajo** de las del proyecto (y
+  se avisa; hasta la v0.7.0 quedaban arriba, y con un WMS o un segundo marco en
+  la plantilla la comprobación fallaba sin motivo). Una fuente rota que ya traía
+  la plantilla se avisa y no hace fallar la conversión. Una
   plantilla que no existe o que ArcGIS no abre se rechaza **antes** de convertir
   nada (`PlantillaNoValida`).
 - **Agrupar las capas WMS del mismo servicio** (opción `--agrupar-wms`, desde
