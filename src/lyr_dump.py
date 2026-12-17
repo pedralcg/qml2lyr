@@ -487,6 +487,9 @@ def dump_lyr(ruta_lyr):
         gfl = _qi(layer, CA.IGeoFeatureLayer)
         if gfl is not None:
             resultado["renderer"] = _dump_renderer(gfl.Renderer)
+        niveles = _qi(layer, CA.ISymbolLevels)
+        if niveles is not None and niveles.UseSymbolLevels:
+            resultado["niveles_simbolo"] = True
         if gfl is not None and gfl.DisplayAnnotation:
             resultado["etiquetas"] = _dump_etiquetas(gfl)
         fld = _qi(layer, CA.IFeatureLayerDefinition)

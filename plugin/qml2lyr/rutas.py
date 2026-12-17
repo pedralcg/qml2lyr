@@ -88,8 +88,16 @@ def reglas_remap():
 
 
 def plantilla_mxd():
-    """Plantilla del modo MXD (`qml2lyr/plantilla`); vacia = la del motor."""
-    return _ajuste("qml2lyr/plantilla") or None
+    """Plantilla del modo MXD (`qml2lyr/plantilla`); vacia = la del motor.
+    Lanza RutaNoValida si la de los ajustes no existe, antes de elegir la
+    salida y de arrancar ArcGIS."""
+    plantilla = _ajuste("qml2lyr/plantilla") or None
+    if plantilla and not os.path.isfile(plantilla):
+        raise RutaNoValida(
+            u"La plantilla .mxd de los ajustes no existe:\n%s\n\n"
+            u"Corrígela o deja el campo vacío para usar la de ArcGIS."
+            % plantilla)
+    return plantilla
 
 
 #: Valores de `qml2lyr/agrupar_wms` (los del motor, `emisor.AGRUPAR_WMS`).

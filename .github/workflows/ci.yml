@@ -48,13 +48,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compilar el plugin, el empaquetador y el generador de fixtures
-        run: python -m compileall -q plugin/qml2lyr plugin/empaquetar.py tests/generar_fixtures_qgis.py tests/wms_local.py tests/test_plugin_informe.py tests/test_plugin_datos.py tests/test_plugin_rutas.py tests/test_empaquetar.py
+        run: python -m compileall -q plugin/qml2lyr plugin/empaquetar.py tests/generar_fixtures_qgis.py tests/wms_local.py tests/test_plugin_informe.py tests/test_plugin_datos.py tests/test_plugin_rutas.py tests/test_plugin_runner.py tests/test_empaquetar.py
       - name: Tests del informe del plugin (sin QGIS)
         run: python tests/test_plugin_informe.py
       - name: Tests de la resolucion del dato del plugin (sin QGIS)
         run: python tests/test_plugin_datos.py
-      - name: Tests de la version de ArcGIS del plugin (sin QGIS)
+      - name: Tests de las rutas y los ajustes del plugin (sin QGIS)
         run: python tests/test_plugin_rutas.py
+      - name: Tests del puente con el Python 2.7 (sin QGIS)
+        run: python tests/test_plugin_runner.py
       - name: Tests del empaquetador
         run: python tests/test_empaquetar.py
       # El parser es py2.7, pero tiene que importar tambien en py3 (sin `ur""`):

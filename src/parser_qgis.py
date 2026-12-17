@@ -19,6 +19,7 @@ Nota de nombre: NO llamarlo parser.py — colisiona con el modulo stdlib
 import base64
 import os
 import re
+import unicodedata
 import struct
 import zipfile
 import xml.etree.ElementTree as ET
@@ -32,12 +33,18 @@ from modelo import (Contorno, SimboloRelleno, SimboloLinea, SimboloMarcador,
                     RendererGraduado, RendererRasterValoresUnicos,
                     ClaseCorteRaster, RendererRasterCortes,
                     ParadaColor, RendererRasterEstirado,
-                    RendererRasterRGB, CapaEstilo,
+                    RendererRasterRGB, AjusteColor, CapaEstilo,
                     ServicioWMS, ServicioWMTS, Etiquetado,
                     SimbologiaNoSoportada)
 
 try:
-    from urllib import unquote as _unquote  # py2.7 (el motor)
+    from urllib import unquote as _unquote_bytes  # py2.7 (el motor)
+
+    def _unquote(texto):
+        """Como el de py3: los %XX son bytes UTF-8. El de py2 sobre unicode
+        los toma por latin-1 («Límites» -> «LÃ\xadmites», R-15)."""
+        return _unquote_bytes(texto.encode("utf-8")).decode("utf-8",
+                                                            "replace")
 except ImportError:
     from urllib.parse import unquote as _unquote  # py3
 
@@ -302,6 +309,33 @@ def _avisar_trazo_grueso(estilo, ancho_pt, que, avisos):
             % (que, estilo, ancho_pt, _ANCHO_PT_TRAZO_CONTINUO))
 
 
+#: Ancho (pt) desde el que se notan el extremo y la union de una linea.
+_ANCHO_PT_EXTREMOS = 2.0
+
+
+def _extremos(linea, opts, clave_extremo):
+    """Pone `extremo` y `union` a una linea o contorno si hacen falta.
+
+    La linea simple de ArcMap es SIEMPRE redonda (medido por render el
+    2026-12-17). No se toca si QGIS tambien la pinta redonda, si lleva lo que
+    QGIS pone por defecto (square/bevel: estaria en casi todos los estilos, y
+    la diferencia es la esquina), si es fina (no se nota) o si es discontinua
+    (la cartografica de ArcMap necesitaria su propio patron)."""
+    union = opts.get("joinstyle") or "bevel"
+    if clave_extremo is None:
+        # Contorno: es cerrado y no tiene extremos, solo cuenta la union.
+        extremo = "round" if union == "round" else "square"
+    else:
+        extremo = opts.get(clave_extremo) or "square"
+    if linea.style != "solid" or linea.width_pt < _ANCHO_PT_EXTREMOS \
+            or (extremo, union) in (("square", "bevel"), ("round", "round")):
+        return linea
+    if extremo in ("flat", "square", "round") \
+            and union in ("miter", "bevel", "round"):
+        linea.extremo, linea.union = extremo, union
+    return linea
+
+
 def _ancho_de_trazo(ancho_pt):
     """Ancho 0 (1 px en QGIS) -> el minimo que ArcMap pinta de 1 px."""
     return ancho_pt if ancho_pt > 0 else _ANCHO_PT_HAIRLINE
@@ -380,7 +414,8 @@ def _contorno_desde_opts(opts, avisos, prefijo="outline"):
         opts.get(prefijo + "_width", "0.26"),
         opts.get(prefijo + "_width_unit", "MM"), prefijo + "_width", avisos))
     _avisar_trazo_grueso(estilo, ancho, u"contorno", avisos)
-    return Contorno(rgb=rgb, width_pt=ancho, style=estilo)
+    return _extremos(Contorno(rgb=rgb, width_pt=ancho, style=estilo), opts,
+                     None)
 
 
 def _linea_desde_opts(opts, avisos):
@@ -411,12 +446,16 @@ def _linea_desde_opts(opts, avisos):
                       u"ArcMap la dibuja sobre el eje"
                       % (opts.get("offset"), opts.get("offset_unit") or u""))
     _avisar_trazo_grueso(estilo, ancho, u"linea", avisos)
-    return SimboloLinea(rgb=rgb, width_pt=ancho, style=estilo)
+    return _extremos(SimboloLinea(rgb=rgb, width_pt=ancho, style=estilo),
+                     opts, "capstyle")
 
 
 def _contorno_desde_linea(linea):
     """SimboloLinea -> Contorno (misma info, distinto rol)."""
-    return Contorno(rgb=linea.rgb, width_pt=linea.width_pt, style=linea.style)
+    contorno = Contorno(rgb=linea.rgb, width_pt=linea.width_pt,
+                        style=linea.style)
+    contorno.extremo, contorno.union = linea.extremo, linea.union
+    return contorno
 
 
 def _relleno_simple(opts, avisos):
@@ -704,6 +743,15 @@ def _capa_de_relleno(layer_elem, avisos):
     raise SimbologiaNoSoportada(u"symbol-layer class='%s' en un fill" % clase)
 
 
+def _con_pasada(simbolo, layer_elem):
+    """Anota la pasada (`pass`) de una symbol-layer en su simbolo y, si sale
+    en varias capas (relleno de puntos), en todas."""
+    pasada = int(layer_elem.get("pass") or 0)
+    for s in [simbolo] + list(getattr(simbolo, "capas", ())):
+        s.pasada = pasada
+    return simbolo
+
+
 def _simbolo_fill(layers, avisos):
     """<symbol type="fill"> -> simbolo del modelo.
 
@@ -716,10 +764,10 @@ def _simbolo_fill(layers, avisos):
     sus capas van seguidas, en el sitio que ocupaba ella en el orden de QGIS.
     """
     if len(layers) == 1:
-        return _capa_de_relleno(layers[0], avisos)
+        return _con_pasada(_capa_de_relleno(layers[0], avisos), layers[0])
     capas = []
     for l in layers:
-        simbolo = _capa_de_relleno(l, avisos)
+        simbolo = _con_pasada(_capa_de_relleno(l, avisos), l)
         if isinstance(simbolo, SimboloMultiCapa):
             capas.extend(simbolo.capas)
         else:
@@ -782,7 +830,8 @@ def _simbolo_sin_opacidad(symbol_elem, avisos):
             raise SimbologiaNoSoportada(
                 u"linea con symbol-layers %s (solo SimpleLine, una o varias)"
                 % ", ".join(no_simples))
-        lineas = [_linea_desde_opts(_opciones(l), avisos) for l in layers]
+        lineas = [_con_pasada(_linea_desde_opts(_opciones(l), avisos), l)
+                  for l in layers]
         if len(lineas) == 1:
             return lineas[0]
         # Casing de carreteras y rios: varias SimpleLine superpuestas, en el
@@ -796,8 +845,8 @@ def _simbolo_sin_opacidad(symbol_elem, avisos):
             raise SimbologiaNoSoportada(
                 u"marcador con symbol-layers %s (solo SimpleMarker, uno o "
                 u"varios)" % ", ".join(no_simples))
-        marcadores = [_marcador_desde_opts(_opciones(l), avisos)
-                      for l in layers]
+        marcadores = [_con_pasada(_marcador_desde_opts(_opciones(l), avisos),
+                                  l) for l in layers]
         if len(marcadores) == 1:
             return marcadores[0]
         for m in marcadores:
@@ -879,6 +928,9 @@ def _marcador_desde_opts(opts, avisos):
                 u"SIN borde; ponle un ancho explicito en QGIS si lo quieres"
                 % opts.get("outline_style", "solid"))
         ancho_contorno = 0.0
+    if ancho_contorno > 0 and opts.get("outline_style", "solid") != "solid":
+        avisos.append(u"marcador con el borde '%s': ArcMap lo dibuja continuo"
+                      % opts.get("outline_style"))
     if _es_offset_no_nulo(opts.get("offset")):
         avisos.append(u"marcador desplazado %s %s respecto al punto "
                       u"(offset): ArcMap lo dibuja centrado"
@@ -1627,6 +1679,61 @@ def _renderer_raster_banda_unica(rr_elem, tipo, avisos):
     raise SimbologiaNoSoportada(u"rasterrenderer type='%s'" % tipo)
 
 
+#: Funciones de QGIS que arcpy 10.5 acepta en ALGUN formato. Medido el
+#: 2026-12-17: las 379 funciones de QgsExpression.Functions() de QGIS 3.44.15
+#: contra una GDB, un shapefile y un GeoPackage. En los tres: abs, cos, sin,
+#: tan, atan, log, log10, round, floor, lower y upper. Las demas, solo en
+#: alguno (coalesce, no en shapefile; concat, no en GeoPackage; length o
+#: substr, solo en GeoPackage): esas llegan a arcpy, que es quien sabe el
+#: formato, y `emisor` traduce su error.
+_FUNCIONES_ARCPY = frozenset([
+    u"ABS", u"ACOS", u"ASIN", u"ATAN", u"CHAR", u"COALESCE", u"CONCAT",
+    u"COS", u"FLOOR", u"LENGTH", u"LOG", u"LOG10", u"LOWER", u"LTRIM",
+    u"MAX", u"MIN", u"NULLIF", u"REPLACE", u"ROUND", u"RTRIM", u"SIN",
+    u"SOUNDEX", u"SUBSTR", u"TAN", u"TRIM", u"UPPER",
+    # SQL de ArcGIS que no es funcion de QGIS: no se juzga aqui.
+    u"CAST", u"SUBSTRING", u"EXTRACT", u"POSITION", u"CHAR_LENGTH"])
+#: Palabras que pueden ir delante de un parentesis sin ser una funcion.
+_PALABRAS_CASE = frozenset([u"CASE", u"WHEN", u"THEN", u"ELSE", u"END"])
+#: Operadores de QGIS que arcpy no acepta en ningun formato (misma medicion).
+_OPERADORES_NO_ARCPY = frozenset([u"~", u"^", u"//"])
+
+
+def _no_evaluable(filtro):
+    """Lo que usa un filtro de QGIS y arcpy no evalua en ningun formato, en
+    orden y sin repetir; [] si nada (o si no se sabe leer el filtro: entonces
+    decide arcpy).
+
+    `$area` o `@variable` no siempre dan error: en un GeoPackage, SQLite los
+    toma por parametros sin valor y la capa sale VACIA, sin ruido (R-16)."""
+    try:
+        tokens = _tokens_filtro(filtro)
+    except _FiltroNoAnalizable:
+        return []
+    malos = []
+    for k, (tipo, texto, _, fin) in enumerate(tokens):
+        siguiente = tokens[k + 1] if k + 1 < len(tokens) else (None, u"", 0, 0)
+        malo = None
+        if tipo == "palabra" and texto.upper() == u"ILIKE":
+            malo = u"ILIKE"
+        elif tipo == "palabra" and siguiente[0] == "(":
+            if texto.upper() not in _FUNCIONES_ARCPY | _PALABRAS_SQL \
+                    | _PALABRAS_CASE:
+                malo = texto + u"()"
+        elif tipo == "op" and texto.startswith(u"$"):
+            malo = texto
+        elif texto == u"@":
+            malo = u"@" + siguiente[1]
+        elif tipo == "op":
+            if texto == siguiente[1] == u"/" and siguiente[2] == fin:
+                texto = u"//"
+            if texto in _OPERADORES_NO_ARCPY:
+                malo = texto
+        if malo and malo not in malos:
+            malos.append(malo)
+    return malos
+
+
 def _campos_citados(filtro):
     """Nombres de campo entrecomillados en un filtro QGIS, en orden. Solo
     para la formula de respaldo del ELSE (`_defquery_else`)."""
@@ -1941,6 +2048,14 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
     # avisos. Las capas se construyen despues porque cada una se lleva una
     # COPIA de la lista, y un aviso decidido tarde no llegaria a las ya hechas.
     plan = []
+    rechazos = {}  # id(regla) -> por que no se puede emitir
+    for regla in normales:
+        malos = _no_evaluable((regla.get("filter") or u"").strip())
+        if malos:
+            rechazos[id(regla)] = (
+                u"el filtro «%s» usa %s de QGIS, que ArcMap no evalua. Calcula "
+                u"el resultado en un campo y filtra por el"
+                % (regla.get("filter").strip(), u", ".join(malos)))
     for regla in reglas:
         filtro = (regla.get("filter") or u"").strip()
         etiqueta = regla.get("label") or u""
@@ -1957,6 +2072,15 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
                 avisos.append(
                     u"la regla ELSE '%s' es la unica regla activa: se emite sin "
                     u"definition query, que es lo que dibuja QGIS" % etiqueta)
+                plan.append((regla, None))
+                continue
+            culpables = [r for r in normales if id(r) in rechazos]
+            if culpables:
+                rechazos[id(regla)] = (
+                    u"la regla ELSE es lo que no cumple ninguna otra, y ArcMap "
+                    u"no evalua el filtro de %s" % u", ".join(
+                        u"'%s'" % (r.get("label") or r.get("filter"))
+                        for r in culpables))
                 plan.append((regla, None))
                 continue
             plan.append((regla, _defquery_else(filtros_normales, avisos)))
@@ -1978,6 +2102,7 @@ def _capas_desde_reglas(rend_elem, nombre_base, avisos):
             # list(avisos): cada capa se lleva su COPIA. Compartir la lista
             # hacia que un aviso de una regla apareciese en las demas.
             avisos=list(avisos) + avisos_simbolo.get(regla.get("symbol"), [])))
+        capas[-1].rechazo = rechazos.get(id(regla))
     if not capas:
         raise SimbologiaNoSoportada(
             u"RuleRenderer sin ninguna regla que emitir (todas desmarcadas o "
@@ -2089,6 +2214,24 @@ def ruta_dataset(ruta, layername=None, layerid=None):
     # `layerid` suelto se ignora: QGIS lo anyade tambien a shapefiles de una
     # sola capa y ahi no aporta nada.
     return ruta
+
+
+#: Nombres que Windows reserva para dispositivos, con o sin extension.
+_RE_RESERVADO = re.compile(
+    u"(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\.|$)")
+
+
+def nombre_fichero(nombre):
+    """Nombre de capa -> nombre de fichero seguro.
+
+    Las tildes se transliteran antes de sanear ("Vias", no "V_as") y un nombre
+    reservado de Windows lleva un `_` delante: `CON.lyr` no se puede crear.
+    Gemela de `nombre_fichero` del plugin (`datos.py`): cambiar las dos.
+    """
+    plano = u"".join(c for c in unicodedata.normalize("NFKD", nombre or u"capa")
+                     if not unicodedata.combining(c))
+    limpio = re.sub(u"[^0-9A-Za-z._-]+", u"_", plano).strip(u"_") or u"capa"
+    return u"_" + limpio if _RE_RESERVADO.match(limpio) else limpio
 
 
 def _prefijo_ruta(texto):
@@ -2247,6 +2390,12 @@ def _etiquetado(elem, avisos):
     if estilo is None:
         avisos.append(u"etiquetado sin <text-style>: el .lyr sale sin etiquetar")
         return None
+    rend = settings.find("rendering")
+    if rend is not None and rend.get("drawLabels") == "0":
+        # Modo «Bloqueo»: la etiqueta reserva su sitio pero no se pinta (R-17).
+        avisos.append(u"etiquetas en modo «Bloqueo»: QGIS no las pinta, solo "
+                      u"aparta las de otras capas; el .lyr sale sin etiquetar")
+        return None
     expresion = _expresion_etiqueta(estilo.get("fieldName"),
                                     estilo.get("isExpression") == "1", avisos)
     if expresion is None:
@@ -2278,8 +2427,13 @@ def _etiquetado(elem, avisos):
     if alfa != 255 or float(estilo.get("textOpacity") or 1) < 1:
         avisos.append(u"texto de etiqueta semitransparente: ArcMap lo pinta "
                       u"opaco")
+    for etiqueta_xml, atributo, que in (("shadow", "shadowDraw", u"sombra"),
+                                        ("background", "shapeDraw", u"fondo")):
+        detalle = estilo.find(etiqueta_xml)
+        if detalle is not None and detalle.get(atributo) == "1":
+            avisos.append(u"etiquetas con %s: no se traslada, el .lyr lleva "
+                          u"solo el texto y su halo" % que)
     escala_min, escala_max = 0.0, 0.0
-    rend = settings.find("rendering")
     if rend is not None and rend.get("scaleVisibility") == "1":
         # GOTCHA (medido en QGIS 3.44.12, 2026-09-25): en el XML de etiquetas
         # los nombres van AL REVES que en la API. `scaleMax` es el
@@ -2302,6 +2456,120 @@ def _etiquetado(elem, avisos):
                       escala_min=escala_min, escala_max=escala_max)
 
 
+#: `blendMode` del XML (QgsPainting::BlendMode) -> nombre en la interfaz.
+_MODOS_DE_FUSION = {
+    u"1": u"Aclarar", u"2": u"Pantalla", u"3": u"Sobreexponer", u"4": u"Suma",
+    u"5": u"Oscurecer", u"6": u"Multiplicar", u"7": u"Subexponer",
+    u"8": u"Superponer", u"9": u"Luz suave", u"10": u"Luz fuerte",
+    u"11": u"Diferencia", u"12": u"Sustraer"}
+
+
+def _efectos_activos(rend_elem):
+    """Tipos de efecto que QGIS dibuja en el renderer o en sus symbol-layers.
+    Una pila apagada, o que solo pinta el original (`drawSource`), no cuenta."""
+    tipos = []
+    for pila in rend_elem.iter("effect"):
+        if pila.get("type") != "effectStack" or pila.get("enabled") != "1":
+            continue
+        for efecto in pila.findall("effect"):
+            tipo = efecto.get("type")
+            if tipo != "drawSource" and tipo not in tipos \
+                    and _opciones(efecto).get("enabled", "1") == "1":
+                tipos.append(tipo)
+    return sorted(tipos)
+
+
+def _ajuste_de_color(elem):
+    """<brightnesscontrast> y <huesaturation> de un raster -> (AjusteColor o
+    None, lo que no cabe en el: saturacion, grises y coloreado)."""
+    bc = elem.find("pipe/brightnesscontrast")
+    hs = elem.find("pipe/huesaturation")
+    bc = bc.attrib if bc is not None else {}
+    hs = hs.attrib if hs is not None else {}
+    ajuste = AjusteColor(brillo=int(bc.get("brightness") or 0),
+                         contraste=int(bc.get("contrast") or 0),
+                         gamma=float(bc.get("gamma") or 1),
+                         invertir=hs.get("invertColors") == "1")
+    fuera = [que for clave, que in (("saturation", u"saturacion"),
+                                    ("grayscaleMode", u"escala de grises"),
+                                    ("colorizeOn", u"coloreado"))
+             if hs.get(clave) not in (None, u"", u"0")]
+    neutro = not (ajuste.brillo or ajuste.contraste or ajuste.invertir) \
+        and ajuste.gamma == 1.0
+    return (None if neutro else ajuste), fuera
+
+
+def _ajustar_raster(elem, renderer, avisos):
+    """Lo que QGIS hace con el color DESPUES del renderer de un raster de
+    fichero: ajustes de imagen y color de las celdas sin dato."""
+    ajuste, fuera = _ajuste_de_color(elem)
+    if isinstance(renderer, RendererRasterRGB) and ajuste is not None:
+        # El color sale de las bandas: no hay clases ni rampa que cambiar.
+        fuera = [u"brillo, contraste, gamma o invertir"] + fuera
+        ajuste = None
+    if fuera:
+        avisos.append(u"ajustes de imagen de QGIS que no se trasladan (%s): "
+                      u"ArcMap pinta los colores sin ellos"
+                      % u", ".join(fuera))
+    if ajuste is not None:
+        if isinstance(renderer, RendererRasterEstirado):
+            renderer.ajuste = ajuste
+        else:
+            for clase in renderer.clases:
+                if clase.simbolo.rgb is not None:
+                    clase.simbolo.rgb = ajuste.aplicar(clase.simbolo.rgb)
+    nodata = elem.find("pipe/rasterrenderer").get("nodataColor")
+    if nodata and _alfa(nodata) != 0:
+        rgb = _rgb_avisando(nodata, u"color de NoData", avisos)
+        renderer.color_nodata = ajuste.aplicar(rgb) if ajuste else rgb
+
+
+def _avisar_perdidas_de_capa(elem, avisos):
+    """Propiedades de capa de QGIS sin sitio en un .lyr de ArcMap 10.5. Solo
+    avisa si tienen un valor distinto del neutro (R-18): QGIS las escribe
+    todas en cualquier estilo."""
+    for clave, que in (("blendMode", u"la capa"),
+                       ("featureBlendMode", u"las entidades")):
+        modo = elem.findtext(clave)
+        if modo not in (None, u"", u"0"):
+            avisos.append(
+                u"modo de fusion de %s (%s): ArcMap no lo tiene y la pinta "
+                u"normal, encima de lo de abajo"
+                % (que, _MODOS_DE_FUSION.get(modo, modo)))
+    for hijo in elem:
+        if not hijo.tag.endswith("DiagramRenderer"):
+            continue
+        if any(c.get("enabled") != "0" for c in hijo.iter("DiagramCategory")):
+            avisos.append(u"diagramas de QGIS: no se trasladan, el .lyr lleva "
+                          u"solo los simbolos")
+    if elem.findtext("provider") == u"wms" \
+            or elem.find("pipe/rasterrenderer[@type='singlebandcolordata']") \
+            is not None:
+        ajuste, fuera = _ajuste_de_color(elem)
+        if ajuste is not None or fuera:
+            avisos.append(u"ajustes de imagen de QGIS (brillo, contraste, "
+                          u"saturacion...): no se trasladan a una capa de "
+                          u"servicio")
+    rend = elem.find("renderer-v2")
+    if rend is None:
+        return
+    if rend.get("enableorderby") == "1":
+        campos = [c.text or u"?" for c in rend.findall("orderby/orderByClause")]
+        avisos.append(u"orden de dibujado por campo (%s): ArcMap dibuja las "
+                      u"entidades en el orden de la tabla"
+                      % u", ".join(campos))
+    escala = float(rend.get("referencescale") or -1)
+    if escala > 0:
+        avisos.append(u"simbolos con escala de referencia 1:%d: en ArcMap esa "
+                      u"escala es del marco de datos, no de la capa. Ponla "
+                      u"alli (clic derecho en el marco, Reference Scale)"
+                      % round(escala))
+    efectos = _efectos_activos(rend)
+    if efectos:
+        avisos.append(u"efectos de QGIS (%s): ArcMap no los tiene, los "
+                      u"simbolos salen sin ellos" % u", ".join(efectos))
+
+
 def _cabecera_capa(elem, avisos):
     """Atributos de CAPA (no de simbolo) -> dict, y avisos de lo que se pierde.
 
@@ -2318,6 +2586,7 @@ def _cabecera_capa(elem, avisos):
     aparece) sino en el atributo `opacity` del <rasterrenderer>.
     """
     etiquetado = _etiquetado(elem, avisos)
+    _avisar_perdidas_de_capa(elem, avisos)
 
     rr_elem = elem.find("pipe/rasterrenderer")
     if rr_elem is not None:
@@ -2348,9 +2617,9 @@ def _capas_desde_estilo(elem, nombre, avisos):
     """
     rr_elem = elem.find("pipe/rasterrenderer")
     if rr_elem is not None:
-        return [CapaEstilo(nombre=nombre,
-                           renderer=_renderer_raster(rr_elem, avisos),
-                           avisos=avisos)]
+        renderer = _renderer_raster(rr_elem, avisos)
+        _ajustar_raster(elem, renderer, avisos)
+        return [CapaEstilo(nombre=nombre, renderer=renderer, avisos=avisos)]
 
     rend_elem = elem.find("renderer-v2")
     if rend_elem is None:
@@ -2359,11 +2628,37 @@ def _capas_desde_estilo(elem, nombre, avisos):
             u"<pipe/rasterrenderer>)" % (nombre or u"sin nombre"))
 
     if rend_elem.get("type") == "RuleRenderer":
-        return _capas_desde_reglas(rend_elem, nombre or u"sin_nombre", avisos)
+        capas = _capas_desde_reglas(rend_elem, nombre, avisos)
+    else:
+        capas = [CapaEstilo(nombre=nombre,
+                            renderer=_renderer_desde_elem(rend_elem, avisos),
+                            avisos=avisos)]
+    if rend_elem.get("symbollevels") == "1":
+        for capa in capas:
+            _niveles_de_simbolo(capa)
+            if len(capas) > 1:
+                capa.avisos.append(
+                    u"niveles de simbolo en un estilo por reglas: en ArcMap "
+                    u"cada regla es una capa y los niveles solo valen dentro "
+                    u"de ella, no entre reglas")
+    return capas
 
-    return [CapaEstilo(nombre=nombre,
-                       renderer=_renderer_desde_elem(rend_elem, avisos),
-                       avisos=avisos)]
+
+def _niveles_de_simbolo(capa):
+    """Niveles de simbolo: QGIS pinta la pasada 0 de TODAS las entidades,
+    despues la 1... y dentro de cada pasada, simbolo a simbolo en el orden de
+    la leyenda. Cada symbol-layer se lleva su puesto en ese orden, que en
+    ArcMap es su `MapLevel` (medido por render el 2026-12-17)."""
+    hojas = []
+    for i, (_, simbolo) in enumerate(_simbolos_de_clase(capa.renderer)):
+        for j, hoja in enumerate(getattr(simbolo, "capas", None) or [simbolo]):
+            hojas.append((hoja.pasada, i, j, hoja))
+    if len(hojas) < 2:
+        return
+    for nivel, (_, _, _, hoja) in enumerate(sorted(hojas,
+                                                   key=lambda h: h[:3])):
+        hoja.nivel = nivel
+    capa.niveles = True
 
 
 def _simbolos_de_clase(renderer):

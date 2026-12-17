@@ -5,7 +5,7 @@
 > tiempo real como `aviso` en el JSON del emisor y el plugin lo muestra en la UI.
 > Este documento consolida esos avisos.
 >
-> Última revisión: 2026-12-16 (v0.7.0) · Referencia técnica: `CLAUDE.md` del repo.
+> Última revisión: 2026-12-17 (v0.8.0) · Referencia técnica: `CLAUDE.md` del repo.
 
 ## 1. Fuera del alcance del MVP (no-gos, por diseño)
 
@@ -23,7 +23,9 @@ No se convierten y así se decidió en el kickoff / ADR-001:
   viajan**: la colocación de QGIS, el etiquetado **por reglas**, las
   expresiones con funciones (`upper()`...), las propiedades *data-defined*, las
   sombras y los fondos. En esos casos la capa sale igual, sin etiquetas o con
-  el valor fijo, y se avisa.
+  el valor fijo, y se avisa (la sombra y el fondo, desde la v0.8.0). Las
+  etiquetas en modo **Bloqueo**, que QGIS no pinta, tampoco salen en el `.lyr`;
+  hasta la v0.7.0 ArcMap las pintaba.
 - **Rule-based por expresión arbitraria**, geometry-generators, data-defined
   properties, expresiones. Solo se soporta el rule-based que se traduce a
   def-query simple (un `.lyr` por regla). Una propiedad **data-defined activa**
@@ -88,6 +90,8 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   opacidad y las escalas. No viajan: el **orden** de `layers=` (ArcMap pinta en
   el orden del servicio), los **estilos** WMS (se avisa) ni las credenciales (se
   avisa). Convertir **necesita red**: la conexión lee el `GetCapabilities`.
+  Los nombres con tilde (`Límites`) funcionan desde la v0.8.0: hasta la v0.7.0
+  la subcapa no se encontraba y la capa fallaba.
   Una subcapa que el servicio ya no ofrece se avisa; si no queda ninguna, la
   capa falla.
 - **WMTS** (desde 2026-09-25): sale un `.lyr` con un
@@ -144,7 +148,10 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
 - No viajan: el **título** del proyecto (arcpy no lo guarda), el **orden de
   dibujado propio** (se dibuja en el orden del árbol, y se avisa), los temas de
   mapa, los marcadores ni las composiciones.
-- Si la plantilla ya trae capas, se conservan debajo (y se avisa). Una
+- Si la plantilla ya trae capas, se conservan **debajo** de las del proyecto (y
+  se avisa; hasta la v0.7.0 quedaban arriba, y con un WMS o un segundo marco en
+  la plantilla la comprobación fallaba sin motivo). Una fuente rota que ya traía
+  la plantilla se avisa y no hace fallar la conversión. Una
   plantilla que no existe o que ArcGIS no abre se rechaza **antes** de convertir
   nada (`PlantillaNoValida`).
 - **Agrupar las capas WMS del mismo servicio** (opción `--agrupar-wms`, desde
@@ -176,6 +183,11 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   para llevar el proyecto a un **ArcMap ya abierto**: añadir el `.lyr` de un
   grupo mete el grupo entero, con su árbol, simbología y visibilidades. Si no se
   pueden escribir, el `.mxd` sale igual y se avisa.
+
+- Un `.mxd` que se guarda pero **no pasa la comprobación** al reabrirlo se queda
+  en disco y el informe lo dice (hasta la v0.7.0 decía «No se pudo crear»). Si se
+  vuelve a exportar con el mismo nombre y nadie lo ha modificado, se sustituye;
+  cualquier otro `.mxd` existente no se sobrescribe nunca.
 
 ## 3. Degradaciones que ArcMap 10.5 no puede representar (se avisan)
 
@@ -305,6 +317,17 @@ símbolo más fiel posible y **avisa** de la pérdida:
   puede salir en dos `.lyr` o en ninguno. Hasta la v0.5.0, con reglas sobre
   campos distintos, una entidad con un campo nulo podía caer en su regla
   **y** en el ELSE, y ArcMap la dibujaba dos veces.
+- **Reglas con funciones u operadores de QGIS** (desde la v0.8.0): `$area`,
+  `regexp_match()`, `ILIKE`, `^`, `@variable`… ArcMap no los evalúa en ningún
+  formato. Esa regla no se emite y el error dice qué es lo que no se puede
+  evaluar; el **ELSE**, que niega a las demás, tampoco. Las otras reglas salen
+  igual. Hasta la v0.7.0 daban el `ERROR 000358` de arcpy, o algo peor: en un
+  **GeoPackage**, `$area` y `@variable` daban una capa **vacía** sin aviso. La
+  solución es calcular el resultado en un campo y filtrar por él. Medido con las
+  379 funciones de QGIS 3.44.15: valen en los tres formatos `lower`, `upper`,
+  `round`, `floor`, `abs`, `log`, `log10` y las trigonométricas básicas; en
+  alguno, `coalesce`, `concat`, `length`, `trim`, `substr`, `replace`… El
+  operador `!=` solo lo admite el GeoPackage: en los demás hay que escribir `<>`.
 - **Visibilidad por escala de una REGLA** (`scalemindenom`/`scalemaxdenom` en un
   rule-based): se ignora y se avisa. ArcMap solo tiene escalas por capa, y la
   capa ya lleva las suyas (esas **sí** se trasladan).
@@ -314,6 +337,22 @@ símbolo más fiel posible y **avisa** de la pérdida:
   (medido en los dos programas el 2026-09-25). Hasta esa fecha se emitía como
   una clase `<Null>` y en ArcMap **no se dibujaban** los valores sin categoría.
 
+- **Niveles de símbolo** (desde la v0.8.0): **se reproducen** con los niveles de
+  símbolo de ArcMap, en el orden de QGIS (pasada, clase de la leyenda,
+  symbol-layer). Medido por render: en el cruce de dos carreteras con *casing*
+  no se ve el borde. En un estilo **por reglas** cada regla es una capa de
+  ArcMap: los niveles valen dentro de ella y no entre reglas (se avisa).
+- **Extremos y uniones de línea** (desde la v0.8.0): la línea simple de ArcMap es
+  siempre **redonda**. Si en QGIS son otros que los de por defecto (`flat`,
+  `miter`…), la línea es continua y mide 2 pt o más, se emite como línea
+  cartográfica, que los reproduce (medido por render). Por debajo de 2 pt no se
+  nota y sale la simple, y lo mismo con los de por defecto de QGIS (cuadrado y
+  bisel): en una línea muy gruesa la esquina de ArcMap es algo más redonda.
+- **Sin equivalente en ArcMap 10.5**, y se avisa desde la v0.8.0 si el estilo lo
+  usa: **modo de fusión** de la capa o de las entidades, **efectos** (sombras,
+  resplandores…), **diagramas**, **orden de dibujado por campo**, **escala de
+  referencia** de los símbolos (en ArcMap es del marco de datos) y el borde
+  **discontinuo de un marcador** (sale continuo).
 - **Etiquetas que ArcObjects no acepta**: desde la v0.5.0 la capa sale **sin
   etiquetas** y con aviso, en vez de fallar entera.
 
@@ -341,6 +380,13 @@ símbolo más fiel posible y **avisa** de la pérdida:
   estirado en 0 y los tonos más bajos (hasta ~14 niveles) salen algo más
   oscuros: se avisa.
 
+- **Ajustes de imagen** (desde la v0.8.0): en un ráster de **una banda**, el
+  brillo, el contraste, la gamma y «invertir colores» se **reproducen**
+  cambiando los colores de las clases o de la rampa (medido celda a celda contra
+  QGIS, ±6 niveles); la leyenda de ArcMap enseña, por tanto, los colores ya
+  ajustados. La **saturación**, la escala de grises y el coloreado no, y en un
+  **RGB** o un WMS no viaja ninguno: se avisa.
+- **Color de NoData** (desde la v0.8.0): se reproduce.
 - **Valores ocultos por transparencia** (`rasterTransparency`): ArcMap no tiene
   transparencia por clase. El 100% oculto se reproduce con símbolo nulo
   (p.ej. el 0 "No combustible" de un ráster de modelos de combustible); transparencias

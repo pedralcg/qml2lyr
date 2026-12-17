@@ -713,6 +713,26 @@ def test_marcador_cruz(fallos):
                u"%s: invisible, como en QGIS" % que)
 
 
+def test_etiquetas_bloqueo_sombra_fondo(fallos):
+    """(R-17) QGIS 3.44.15: en modo «Bloqueo» QGIS no pinta la etiqueta, y el
+    .lyr tampoco; la sombra y el fondo se pierden y se avisa. Una etiqueta
+    normal no lleva ninguno de esos avisos."""
+    capa = _qml("etiquetas_bloqueo.qml")[0]
+    _igual(fallos, capa.etiquetado, None, u"modo Bloqueo: sin etiquetas")
+    if not any(u"Bloqueo" in a for a in capa.avisos):
+        fallos.append(u"no avisa del modo Bloqueo: %r" % capa.avisos)
+    capa = _qml("etiquetas_sombra_fondo.qml")[0]
+    if capa.etiquetado is None:
+        fallos.append(u"con sombra y fondo la etiqueta tiene que salir")
+    for que in (u"sombra", u"fondo"):
+        if not any(que in a for a in capa.avisos):
+            fallos.append(u"no avisa de: %s (%r)" % (que, capa.avisos))
+    normales = _qml("etiquetas_simples.qml")[0].avisos
+    if any(p in a for a in normales
+           for p in (u"Bloqueo", u"sombra", u"fondo")):
+        fallos.append(u"una etiqueta normal avisa de mas: %r" % normales)
+
+
 def test_ancho_cero(fallos):
     """(R-13) QGIS 3.44.15: ancho 0 es 1 px. ArcMap no pinta un ancho 0 y
     pinta de 1 px uno minimo."""
@@ -779,6 +799,127 @@ def test_postgis_sin_contrasena(fallos):
              u"https://t/{z}.png?apikey=***&x=1"),
             (u"C:\\datos\\password.shp", u"C:\\datos\\password.shp")):
         _igual(fallos, limpia(texto), esperado, u"sin credenciales")
+
+
+def test_wms_tilde(fallos):
+    """(R-15) QGIS 3.44.15: el nombre de una subcapa WMS con tilde. En py2
+    `unquote` sobre unicode daba «LÃ\xadmites» y ArcMap no la encontraba."""
+    raiz = parser_qgis._raiz_qgs(os.path.join(RAIZ, "tests", "fixtures",
+                                              "wms_tilde.qgz"))
+    capa = parser_qgis.parse_maplayer(next(raiz.iter("maplayer")))[0]
+    _igual(fallos, capa.servicio.capas, [u"L\xedmites"], u"layers=")
+    _igual(fallos, dict(parser_qgis._parametros_uri(
+        u"a=L%C3%ADm&b=L\xedm&c=L%EDm&d=%41")),
+        {u"a": u"L\xedm", u"b": u"L\xedm", u"c": u"L\ufffdm", u"d": u"A"},
+        u"con %XX, sin %XX, con un %XX que no es UTF-8 y ASCII")
+
+
+def test_reglas_con_funciones(fallos):
+    """(R-16) QGIS 3.44.15: la regla con algo que arcpy no evalua en ningun
+    formato se rechaza diciendo que es, y con ella el ELSE que la niega. Lo
+    que va dentro de un literal no cuenta."""
+    esperado = {u"Minusculas": None, u"Area": u"$area",
+                u"Regex": u"regexp_match()", u"Ilike": u"ILIKE",
+                u"Variable": u"@layer_name", u"Literal": None,
+                u"Resto": u"'Area'"}
+    capas = _qml("reglas_con_funciones.qml")
+    _igual(fallos, len(capas), len(esperado), u"reglas")
+    for capa in capas:
+        trozo = esperado[capa.nombre]
+        if (capa.rechazo is None) != (trozo is None) or \
+                (trozo or u"") not in (capa.rechazo or u""):
+            fallos.append(u"%s: esperado %r, rechazo %r"
+                          % (capa.nombre, trozo, capa.rechazo))
+    _igual(fallos, [c.rechazo for c in _qml("reglas_funcion_valida.qml")],
+           [None, None], u"lower() y su ELSE")
+    for filtro, malo in (
+            (u"\"N\" ^ 2 > 1", u"^"), (u"\"N\" // 2 = 1", u"//"),
+            (u"\"S\" ~ 'a'", u"~"), (u"\"S\" not ilike 'a'", u"ILIKE"),
+            (u"Left(\"S\", 2) = 'a'", u"Left()"),
+            (u"\"N\" IN (1, 2) AND NOT (\"S\" = 'a')", None),
+            (u"CASE WHEN (\"N\") > 4 THEN (1) ELSE (0) END = 1", None),
+            (u"COALESCE(\"S\", '') = 'a' OR round(\"N\", 1) / 2 = 1", None)):
+        _igual(fallos, parser_qgis._no_evaluable(filtro),
+               [malo] if malo else [], filtro)
+
+
+#: Lo que debe decir el aviso de cada perdida (R-18).
+PERDIDAS = {
+    "perdidas_vectorial.qml": (
+        u"fusion de la capa (Multiplicar)", u"fusion de las entidades (Oscurecer)",
+        u"orden de dibujado por campo (TIPO)", u"escala de referencia 1:25000",
+        u"efectos de QGIS", u"dropShadow", u"outerGlow", u"diagramas"),
+    "marcador_borde_discontinuo.qml": (u"borde 'dash'",),
+    "raster_ajuste_rgb.qml": (u"brillo", ),
+    "raster_ajuste_saturacion.qml": (u"saturacion",),
+    "niveles_simbolo_reglas.qml": (u"niveles de simbolo",),
+}
+
+
+def test_perdidas_avisadas(fallos):
+    """(R-18) QGIS 3.44.15: lo que ArcMap no puede reproducir se avisa, y un
+    estilo con todo en su valor neutro no se llena de avisos."""
+    for nombre, trozos in sorted(PERDIDAS.items()):
+        avisos = u" | ".join(a for c in _qml(nombre) for a in c.avisos)
+        for trozo in trozos:
+            if trozo not in avisos:
+                fallos.append(u"%s: ningun aviso dice '%s': %s"
+                              % (nombre, trozo, avisos))
+    for nombre in ("efecto_neutro.qml", "extremos_redondo.qml",
+                   "extremos_plano.qml", "extremos_plano_fino.qml",
+                   "extremos_poligono.qml", "niveles_simbolo.qml",
+                   "niveles_simbolo_unico.qml", "raster_ajuste_paletted.qml",
+                   "raster_ajuste_discreto.qml",
+                   "raster_ajuste_interpolado.qml", "raster_ajuste_gris.qml",
+                   "linea_dash_dot.qml", "graduado_shp.qml"):
+        avisos = [a for c in _qml(nombre) for a in c.avisos]
+        if avisos:
+            fallos.append(u"%s: no deberia avisar de nada: %s"
+                          % (nombre, u" | ".join(avisos)))
+
+
+def test_niveles_simbolo(fallos):
+    """(R-18) Con niveles, cada symbol-layer lleva su puesto en el orden de
+    QGIS: primero la pasada, luego la categoria, luego la symbol-layer."""
+    capa = _qml("niveles_simbolo.qml")[0]
+    _igual(fallos, [[h.nivel for h in c.simbolo.capas]
+                    for c in capa.renderer.clases], [[0, 2], [1, 3]],
+           u"niveles de B y A (borde, centro)")
+    _igual(fallos, capa.niveles, True, u"la capa usa niveles")
+    _igual(fallos, _qml("linea_multicapa.qml")[0].niveles, False,
+           u"sin symbollevels no hay niveles")
+
+
+def test_extremos_uniones(fallos):
+    """(R-18) Extremo y union, solo si se notan (2 pt) y ArcMap no los pinta
+    ya asi: su linea simple es redonda."""
+    for nombre, esperado in (("plano", (u"flat", u"miter")),
+                             ("redondo", (None, None)),
+                             ("plano_fino", (None, None))):
+        s = _qml("extremos_%s.qml" % nombre)[0].renderer.simbolo
+        _igual(fallos, (s.extremo, s.union), esperado, nombre)
+    borde = _qml("extremos_poligono.qml")[0].renderer.simbolo.contorno
+    _igual(fallos, borde.union, u"miter", u"borde de poligono")
+    # Un borde es cerrado: con la union redonda ya es la linea de ArcMap.
+    borde = _qml("extremos_poligono_redondo.qml")[0].renderer.simbolo.contorno
+    _igual(fallos, (borde.extremo, borde.union), (None, None),
+           u"borde de poligono redondo")
+
+
+def test_ajuste_color_raster(fallos):
+    """(R-18) Brillo, contraste, gamma e invertir pasan a los colores; el de
+    NoData, tambien ajustado, viaja aparte. Esperado: render de QGIS."""
+    capa = _qml("raster_ajuste_paletted.qml")[0]
+    _igual(fallos, [c.simbolo.rgb for c in capa.renderer.clases][:3],
+           [(0xff, 0x42, 0x44), (0x5f, 0xa6, 0xe0), (0x75, 0xd7, 0x72)],
+           u"paletted con brillo")
+    _igual(fallos, capa.renderer.color_nodata, (0xff, 0x28, 0xff), u"NoData")
+    capa = _qml("raster_ajuste_discreto.qml")[0]
+    _igual(fallos, [c.simbolo.rgb for c in capa.renderer.clases],
+           [(0xf9, 0x3c, 0xff), (0x05, 0x27, 0xff), (0x05, 0xff, 0xff)],
+           u"discreto con contraste e invertido")
+    _igual(fallos, _qml("raster_paleta_alfa0.qml")[0].renderer.color_nodata,
+           None, u"sin color de NoData")
 
 
 TESTS = [(n, f) for n, f in sorted(globals().items())

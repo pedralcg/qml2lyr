@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Que el plugin diga claro que solo vale ArcGIS Desktop 10.5 (`rutas.py`).
+"""`rutas.py`: que el plugin diga claro que solo vale ArcGIS Desktop 10.5, que
+motor y que Python usa, y como lee los ajustes.
 Python 3 y sin QGIS: `QSettings` se sustituye por un diccionario.
 
     python tests/test_plugin_rutas.py
@@ -37,6 +38,67 @@ def _error():
     return None
 
 
+def _ajustes_de_rutas(fallos):
+    """Vacio = automatico. Relleno y que no existe = error que lo nombra, no
+    un permiso para caer en silencio a la ruta automatica."""
+    with tempfile.TemporaryDirectory() as tmp:
+        py27, incluido, propio = [os.path.join(tmp, n) for n in (
+            "python.exe", "emisor.py", "mi_emisor.py")]
+        for ruta in (py27, incluido, propio):
+            open(ruta, "wb").close()
+        falta = os.path.join(tmp, "no_existe")
+        rutas.detectar_python27 = lambda: py27
+        for ajustes, motor, esperado in (
+                ({}, incluido, (py27, incluido)),
+                ({"emisor": propio}, incluido, (py27, propio)),
+                ({"emisor": "  "}, incluido, (py27, incluido)),
+                ({"emisor": propio}, falta, (py27, propio)),
+                ({"python27": propio}, incluido, (propio, incluido)),
+                ({"emisor": falta}, incluido, falta),
+                ({"python27": falta}, incluido, falta),
+                ({}, falta, "Falta el motor")):
+            AJUSTES.clear()
+            AJUSTES.update({"qml2lyr/" + k: v for k, v in ajustes.items()})
+            rutas.EMISOR_INCLUIDO = motor
+            if isinstance(esperado, tuple):
+                obtenido = rutas.resolver() if _error() is None else _error()
+                bien = obtenido == esperado
+            else:
+                obtenido = _error()
+                bien = esperado in (obtenido or "")
+            if not bien:
+                fallos.append("%r con motor %r: %r, esperado %r" % (
+                    ajustes, motor, obtenido, esperado))
+    AJUSTES.clear()
+
+
+def _ajustes_de_mxd(fallos):
+    for clave, valor, funcion, esperado in (
+            ("remap", None, rutas.reglas_remap, []),
+            ("remap", "Z:=L:\\Carto\n\n  Q:=M: \r\n", rutas.reglas_remap,
+             ["Z:=L:\\Carto", "Q:=M:"]),
+            ("agrupar_wms", None, rutas.agrupar_wms, None),
+            ("agrupar_wms", "grupo", rutas.agrupar_wms, "grupo"),
+            ("agrupar_wms", "proyecto", rutas.agrupar_wms, "proyecto"),
+            ("agrupar_wms", "todo", rutas.agrupar_wms, None),
+            ("plantilla", None, rutas.plantilla_mxd, None),
+            ("plantilla", " ", rutas.plantilla_mxd, None),
+            ("plantilla", __file__, rutas.plantilla_mxd, __file__)):
+        AJUSTES.clear()
+        AJUSTES["qml2lyr/" + clave] = valor
+        if funcion() != esperado:
+            fallos.append("%s=%r: %r, esperado %r" % (
+                clave, valor, funcion(), esperado))
+    AJUSTES["qml2lyr/plantilla"] = "C:\\no\\existe.mxd"
+    try:
+        rutas.plantilla_mxd()
+        fallos.append("una plantilla que no existe deberia rechazarse")
+    except rutas.RutaNoValida as e:
+        if "existe.mxd" not in str(e):
+            fallos.append("no nombra la plantilla: %s" % e)
+    AJUSTES.clear()
+
+
 def main():
     fallos = []
 
@@ -68,6 +130,8 @@ def main():
             fallos.append("version de %s: %r" % (
                 ruta, rutas.version_del_python(ruta)))
 
+    _ajustes_de_rutas(fallos)
+    _ajustes_de_mxd(fallos)
     for f in fallos:
         print("FAIL", f)
     print("TOTAL: %s" % ("PASS" if not fallos else "%d fallos" % len(fallos)))

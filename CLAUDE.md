@@ -29,7 +29,8 @@ obligatorios: con un solo mantenedor nadie podría aprobar sus propios PR.
    esté en verde (squash), y borrar la rama.
 5. **Versiones**: la etiqueta (`vX.Y.Z`) se crea sobre `main` **después** del
    merge, nunca en una rama. Subir antes `version=` en `plugin/qml2lyr/metadata.txt`
-   (por PR). Al empujar el tag, `release.yml` empaqueta con `plugin/empaquetar.py`
+   (por PR), con su entrada en `CHANGELOG.md` (completa) y en `changelog=` del
+   `metadata.txt` (solo la última); `tests/test_empaquetar.py` lo comprueba. Al empujar el tag, `release.yml` empaqueta con `plugin/empaquetar.py`
    y adjunta `qml2lyr-qgis-plugin-X.Y.Z.zip` al release (nunca `qml2lyr-X.Y.Z.zip`:
    se llama igual que el «Source code» de GitHub y el usuario baja el que no es); **aborta si el tag no casa con
    `version=`**.
@@ -91,7 +92,7 @@ errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
 - **Recomendado, y el que usa siempre el plugin**: `emisor.py --args-json
   <args.json>` — fichero **UTF-8**. Clave `modo`: `"qml"` (por defecto: `qml`,
   `salida` y `dato` **o** `servicio` —el `source()` de una capa WMS/WMTS viva—,
-  más `nombre`, `defquery`, `dir_tmp`) o `"mxd"` (`qgz`, `salida`, más
+  más `nombre`, `defquery`, `dir_tmp` y `sobrescribir`) o `"mxd"` (`qgz`, `salida`, más
   `plantilla`, `remap` como lista de `"ORIGEN=DESTINO"`, `dir_tmp`, `agrupar_wms`
   `"grupo"`/`"proyecto"`). Las claves se
   validan por modo: una desconocida o de otro modo se **rechaza** (una errata
@@ -101,7 +102,9 @@ errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
 - Posicional (clásico, retrocompatible): `emisor.py <estilo.qml> <ruta_dato>
   <salida.lyr> [--nombre N] [--defquery Q]` — el plugin genera el `.qml` de la
   capa viva con `saveNamedStyle`. `parse_qml` soporta vectorial y ráster. Un
-  `.qml` rule-based da N `.lyr` (sufijo `_<etiqueta>`).
+  `.qml` rule-based da N `.lyr` (sufijo `_<etiqueta>`). Con `sobrescribir:
+  false` (lo que manda el plugin) y alguno ya en disco, no convierte:
+  `SalidaExiste` y la lista en `existentes`; el plugin pregunta y relanza.
 - Batch: `emisor.py --batch <proyecto.qgz> <dir_salida> [--remap ORIGEN=DESTINO]...`
   — resuelve el datasource de cada capa (relativo al `.qgz` o absoluto/red) y
   emite un `.lyr` por capa. `--remap` (solo batch, repetible, primera regla que
@@ -124,7 +127,10 @@ errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
   un servicio), rutas relativas y fuentes rotas; una rota que apunta a un
   origen de `--remap` o a una unidad inexistente es esperada, cualquier otra da
   `ok=False`, `tipo_error: VerificacionFallida`, exit 2. Si el `.mxd` existe:
-  `SalidaExiste`. **`mxd.title` de arcpy no se guarda** (ni con `saveACopy` ni
+  `SalidaExiste`. `mxd_en_disco` dice si ESTA pasada dejó el `.mxd` escrito
+  (puede ser `true` con `ok=False`: `VerificacionFallida`); el plugin solo
+  sustituye en un reintento ese, y si nadie lo ha tocado (`informe.MxdFallido`).
+  **`mxd.title` de arcpy no se guarda** (ni con `saveACopy` ni
   con `save`): el título del proyecto no se traslada.
   `--agrupar-wms grupo|proyecto` (`_plan_agrupar_wms`): las WMS con la misma
   `url=`, opacidad y escalas van en UNA capa de ArcMap (hermanas de un grupo,
@@ -220,6 +226,23 @@ es un WMTS contra la URL base.
   si `Width = 0` y 1 px con cualquier ancho mínimo. Se emite 0,01 pt
   (`_ANCHO_PT_HAIRLINE`). El borde de un marcador sigue saliendo sin borde y con
   aviso (decisión del 2026-09-20).
+- **La línea simple de ArcMap es SIEMPRE redonda** (extremo y unión; medido por
+  render 2026-12-17). QGIS pone `square`/`bevel` por defecto. Otro valor, en
+  línea continua de ≥ 2 pt → `CartographicLineSymbol` (`_extremos`,
+  `emisor._linea`): cap 0/1/2 = flat/round/square, join 0/1/2 =
+  miter/round/bevel. No avisar de `round`: es lo que ArcMap ya pinta.
+- **Niveles de símbolo**: `ISymbolLevels.UseSymbolLevels` en la capa **y**
+  `IMapLevel.MapLevel` en cada capa del símbolo, con −1 en el multicapa que las
+  envuelve; con solo lo primero no cambia nada (medido). QGIS ordena por (pasada,
+  símbolo de la leyenda, symbol-layer): `_niveles_de_simbolo` da un puesto a cada
+  una. Sobreviven al `.lyr` y al `.mxd`.
+- **Brillo/contraste/gamma/invertir** de QGIS se aplican al color ya pintado
+  (también al de NoData): en una banda se hornean en las clases o en la rampa
+  (`modelo.AjusteColor`, fórmula comprobada en los 256 niveles).
+  `IRasterDisplayProps.NoDataColor` va en el renderer, con `Update()` detrás.
+- **Avisos de pérdidas** (`_avisar_perdidas_de_capa`): QGIS escribe todas las
+  propiedades en cualquier estilo; solo se avisa si el valor no es el neutro.
+  `test_perdidas_avisadas` comprueba también que un estilo normal no avise.
 - **`cross`/`cross2`**: QGIS usa solo el trazo. En ArcMap la cruz es una línea
   de 1 px de `Color`, y `OutlineSize` la engorda **por los dos lados**: el grosor
   de QGIS sale con un contorno del mismo color y la MITAD del ancho.
@@ -227,6 +250,10 @@ es un WMTS contra la URL base.
   nulo, para un valor fuera de ellos. ArcMap no lo dibuja (render).
 - **El origen de una capa PostGIS lleva la contraseña**, y puede contener `|`:
   no partirlo ni citarlo en un mensaje. `_exigir_proveedor` la rechaza antes.
+- **Los errores de arcpy llegan en bytes UTF-8**, y `_u` prueba antes cp1252, que
+  los acepta y deja «FallÃ³»: los errores, por `_texto_error`.
+- **ArcMap corta el nombre de una subcapa WMS en una entidad XML numérica**
+  (`L&#237;mites` → «L»; medido 2026-12-17). Con la tilde en UTF-8, bien.
 - **`tempfile.gettempdir()` da bytes en py2.7**: pasarlo por `_u` antes de
   juntarlo con un nombre unicode, o revienta con un `%TEMP%` con tilde.
 - **Solo ArcGIS 10.5** (decisión de Pedro, 2026-12-13): `_comprobar_version`
@@ -335,6 +362,13 @@ es un WMTS contra la URL base.
   paréntesis de expresión) usa la fórmula vieja con aviso. Para saber qué regla
   da QGIS a cada entidad, **`legendKeysForFeature`**: `symbolsForFeature`
   devuelve el símbolo del ELSE en TODAS las entidades.
+- **Filtros de QGIS que arcpy no evalúa** (`_no_evaluable`, medido 2026-12-17 con
+  las 379 funciones en GDB, shapefile y GeoPackage): se rechazan antes de emitir
+  solo los que no acepta NINGÚN formato; el resto llega a arcpy y el emisor
+  traduce su `ERROR 000358`. **En un GeoPackage `$area` y `@var` no fallan**:
+  SQLite los toma por parámetros sin valor y la capa sale vacía. Al añadir una
+  función, medirla en los tres. `!=` solo vale en GeoPackage. Algunas
+  combinaciones de tipos en `nullif()` **tumban el proceso** (segfault de arcpy).
 - **Alfa 0 vectorial** = invisible, no "transparencia parcial": contorno/línea
   → `style="no"`, trama Qt → hueco, relleno de marcador → `rgb=None` (el emisor
   lo pinta `NullColor` con `_color_o_nulo`, solo en marcadores: en el resto un
@@ -468,9 +502,11 @@ es un WMTS contra la URL base.
   fixtures. Es lo que corre el CI. El CI comprueba además que `parser_qgis`
   **importa en Python 3** (`python -W error`): nada de literales `ur""`, y las
   barras de las regex escapadas (`u"\\s"`).
-- **`tests/test_plugin_informe.py`**, **`test_plugin_datos.py`** y
-  **`test_plugin_rutas.py`** — py3 sin QGIS (CI `plugin (py3)`): el informe del
-  `.mxd`, la resolución del dato y el mensaje de versión de ArcGIS.
+- **`tests/test_plugin_informe.py`**, **`test_plugin_datos.py`**,
+  **`test_plugin_rutas.py`** y **`test_plugin_runner.py`** — py3 sin QGIS (CI
+  `plugin (py3)`): el informe del `.mxd` y su reintento, la resolución del dato y
+  el nombre de fichero (plugin y motor, caso a caso), los ajustes y las rutas, y
+  el puente con el Python 2.7 (argumentos, entorno y errores).
 - **`tests/test_empaquetar.py`** — py3 (CI): el empaquetador aborta con un tag
   que no casa o con código en una subcarpeta de `src/` (ni él ni `deploy.ps1`
   la copiarían).

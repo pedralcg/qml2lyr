@@ -21,7 +21,6 @@ import contextlib
 import hashlib
 import json
 import re as _re
-import unicodedata
 
 from modelo import (SimboloRelleno, SimboloLinea, SimboloMarcador,
                     SimboloMarcadorCaracter, SimboloTramado, SimboloImagen, SimboloMultiCapa,
@@ -235,11 +234,31 @@ def _linea_simple(rgb, width_pt, style):
     return ls
 
 
+# Extremo y union de QGIS -> esriLineCapStyle / esriLineJoinStyle (medido por
+# render el 2026-12-17: las nueve combinaciones se ven como en QGIS).
+_EXTREMOS_LINEA = {"flat": 0, "round": 1, "square": 2}
+_UNIONES_LINEA = {"miter": 0, "round": 1, "bevel": 2}
+
+
+def _linea(linea):
+    """SimboloLinea o Contorno -> ILineSymbol. La linea simple de ArcMap tiene
+    siempre extremos y uniones redondos: si el parser pide otros, va una
+    cartografica."""
+    D, _ = _mods()
+    if linea.extremo is None and linea.union is None:
+        return _qi_exig(_linea_simple(linea.rgb, linea.width_pt, linea.style),
+                        D.ILineSymbol)
+    cl = _nobj(D.CartographicLineSymbol, D.ICartographicLineSymbol)
+    cl.Color = _color(linea.rgb)
+    cl.Width = float(linea.width_pt)
+    cl.Cap = _enum(_EXTREMOS_LINEA, linea.extremo, u"extremo de linea")
+    cl.Join = _enum(_UNIONES_LINEA, linea.union, u"union de linea")
+    return _qi_exig(cl, D.ILineSymbol)
+
+
 def _contorno(contorno):
     """modelo.Contorno -> ILineSymbol para usar como borde."""
-    D, _ = _mods()
-    ls = _linea_simple(contorno.rgb, contorno.width_pt, contorno.style)
-    return _qi_exig(ls, D.ILineSymbol)
+    return _linea(contorno)
 
 
 def _volcar_imagen(imagen_bytes, formato):
@@ -287,7 +306,19 @@ def _simbolo_imagen(simbolo):
 
 
 def _simbolo(simbolo):
-    """Cualquier simbolo del modelo -> ISymbol de ArcObjects."""
+    """Cualquier simbolo del modelo -> ISymbol de ArcObjects, con su nivel si
+    la capa usa niveles de simbolo."""
+    D, _ = _mods()
+    nivel = simbolo.nivel
+    if any(c.nivel is not None for c in getattr(simbolo, "capas", ())):
+        nivel = -1  # multicapa: manda el nivel de cada una de sus capas
+    ao = _simbolo_sin_nivel(simbolo)
+    if nivel is not None:
+        _qi_exig(ao, D.IMapLevel).MapLevel = nivel
+    return ao
+
+
+def _simbolo_sin_nivel(simbolo):
     D, _ = _mods()
 
     if isinstance(simbolo, SimboloRelleno):
@@ -307,8 +338,7 @@ def _simbolo(simbolo):
         return _qi_exig(fs, D.ISymbol)
 
     if isinstance(simbolo, SimboloLinea):
-        ls = _linea_simple(simbolo.rgb, simbolo.width_pt, simbolo.style)
-        return _qi_exig(ls, D.ISymbol)
+        return _qi_exig(_linea(simbolo), D.ISymbol)
 
     if isinstance(simbolo, SimboloTramado):
         lf = _nobj(D.LineFillSymbol, D.ILineFillSymbol)
@@ -341,8 +371,7 @@ def _simbolo(simbolo):
         # symbol-layer de QGIS encima, como alli.
         ml = _nobj(D.MultiLayerLineSymbol, D.IMultiLayerLineSymbol)
         for capa in simbolo.capas:
-            ml.AddLayer(_qi_exig(_linea_simple(capa.rgb, capa.width_pt,
-                                               capa.style), D.ILineSymbol))
+            ml.AddLayer(_qi_exig(_simbolo(capa), D.ILineSymbol))
         return _qi_exig(ml, D.ISymbol)
 
     if isinstance(simbolo, SimboloMultiCapaMarcador):
@@ -785,7 +814,7 @@ def _color_qgis(paradas, valor):
     return paradas[-1].rgb
 
 
-def _rampa_multiparte(paradas, minimo, maximo, partes=None):
+def _rampa_multiparte(paradas, minimo, maximo, partes=None, ajuste=None):
     """Paradas de QGIS -> IColorRamp multiparte que ArcMap estira entera
     sobre [minimo, maximo] (el min/max del raster).
 
@@ -802,12 +831,16 @@ def _rampa_multiparte(paradas, minimo, maximo, partes=None):
 
     Cada parte es tan corta que el algoritmo de ArcObjects (HSV: no tiene el
     RGB lineal de QGIS, y `esriLinearAlgorithm` no existe) no se separa de la
-    recta: hasta la v0.5.0 se caia en LabLCh y un gris 128 salia 99."""
+    recta: hasta la v0.5.0 se caia en LabLCh y un gris 128 salia 99.
+
+    `ajuste`: AjusteColor, que se aplica al color de cada parte."""
     D, _ = _mods()
     partes = partes or _NIVELES_ESTIRADO
     valores = [minimo + (maximo - minimo) * k / float(partes)
                for k in range(partes + 1)]
     colores = [_color_qgis(paradas, v) for v in valores]
+    if ajuste is not None:
+        colores = [ajuste.aplicar(c) for c in colores]
     multi = _nobj(D.MultiPartColorRamp, D.IMultiPartColorRamp)
     total = 0
     for desde, hasta in zip(colores, colores[1:]):
@@ -879,7 +912,8 @@ def _renderer_estirado(renderer_modelo, raster, rango=None, avisos=None):
     rr.Raster = raster
     rr.Update()
     rsr.BandIndex = 0
-    rsr.ColorRamp = _rampa_multiparte(m.paradas, minimo, maximo)
+    rsr.ColorRamp = _rampa_multiparte(m.paradas, minimo, maximo,
+                                      ajuste=m.ajuste)
     rsr.LabelLow = u"%g" % minimo
     rsr.LabelHigh = u"%g" % maximo
     est = _qi_exig(rsr, CA.IRasterStretch)
@@ -1119,6 +1153,14 @@ def _apuntar_a_banda(rl, banda):
     rl.CreateFromDataset(_qi_exig(bandas.Item(banda - 1), G.IRasterDataset))
 
 
+def _formato_de_dato(ruta):
+    for extension, nombre in ((u".shp", u"shapefile"), (u".gdb", u"geodatabase"),
+                              (u".gpkg", u"GeoPackage")):
+        if extension in ruta.lower():
+            return nombre
+    return os.path.basename(ruta)
+
+
 def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     """Genera un .lyr desde una CapaEstilo del modelo.
 
@@ -1126,6 +1168,8 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
     datasources relativos del .qgs es responsabilidad del llamador (fase F4).
     Una capa de servicio (WMS) no tiene dato: `ruta_dato` se ignora.
     """
+    if capa_estilo.rechazo:
+        raise SimbologiaNoSoportada(capa_estilo.rechazo)
     _init_arcobjects()
     if isinstance(getattr(capa_estilo, "servicio", None), ServicioWMTS):
         return _emitir_wmts(capa_estilo, ruta_lyr_salida)
@@ -1194,8 +1238,16 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
         with _paso(u"abrir el raster"):
             arcpy.MakeRasterLayer_management(ruta_dato, tmp_layer)
     elif capa_estilo.defquery:
-        arcpy.MakeFeatureLayer_management(ruta_dato, tmp_layer,
-                                          capa_estilo.defquery)
+        try:
+            arcpy.MakeFeatureLayer_management(ruta_dato, tmp_layer,
+                                              capa_estilo.defquery)
+        except arcpy.ExecuteError as e:
+            if u"000358" not in _texto_error(e):
+                raise
+            raise SimbologiaNoSoportada(
+                u"ArcMap no acepta el filtro «%s» en este dato (%s): cada "
+                u"formato admite unas funciones y unos operadores distintos"
+                % (capa_estilo.defquery, _formato_de_dato(ruta_dato)))
     else:
         arcpy.MakeFeatureLayer_management(ruta_dato, tmp_layer)
     arcpy.SaveToLayerFile_management(tmp_layer, base, "ABSOLUTE")
@@ -1217,9 +1269,13 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
             minimo = _prop_raster(arcpy, ruta_banda, "MINIMUM")
         with _paso(u"renderer %s del raster"
                    % type(capa_estilo.renderer).__name__):
-            rl.Renderer = _renderer_raster(capa_estilo.renderer, rl.Raster,
-                                           minimo, capa_estilo.avisos,
-                                           rango)
+            rr = _renderer_raster(capa_estilo.renderer, rl.Raster, minimo,
+                                  capa_estilo.avisos, rango)
+            if capa_estilo.renderer.color_nodata is not None:
+                _qi_exig(rr, CA.IRasterDisplayProps).NoDataColor = _color(
+                    capa_estilo.renderer.color_nodata)
+                rr.Update()
+            rl.Renderer = rr
     else:
         rend = capa_estilo.renderer
         if isinstance(rend, RendererValoresUnicos):
@@ -1238,6 +1294,8 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
                     u"dibuja, y una clase puede no casar"
                     % u", ".join(decimales))
         _qi_exig(layer, CA.IGeoFeatureLayer).Renderer = _renderer(rend)
+        if capa_estilo.niveles:
+            _qi_exig(layer, CA.ISymbolLevels).UseSymbolLevels = True
 
     # Opacidad QGIS (0-1) -> transparencia ArcMap (0-100), redondeada al entero
     # que admite ILayerEffects.
@@ -1338,22 +1396,23 @@ def _texto_error(e):
     try:
         return _u(unicode(e))
     except UnicodeDecodeError:
-        # Mensaje de COM/arcpy en cp1252: `unicode(e)` intenta ascii y falla.
-        return _u(str(e))
+        # Mensaje en bytes: `unicode(e)` intenta ascii y falla. arcpy los da
+        # en UTF-8 (medido 2026-12-17), y `_u` prueba antes cp1252, que los
+        # acepta y los deja «FallÃ³» (R-23). Al reves no hay confusion: un
+        # cp1252 con tildes no es UTF-8 valido.
+        texto = str(e)
+        try:
+            return texto.decode("utf-8")
+        except UnicodeDecodeError:
+            return _u(texto)
     except Exception:
         return _u(repr(e))
 
 
 def _nombre_fichero(nombre):
-    """Nombre de capa -> nombre de fichero seguro (sin caracteres problematicos).
-
-    Las tildes se transliteran antes de sanear ("Vias", no "V_as"). El plugin
-    tiene la misma funcion (otro runtime): cambiar las dos a la vez.
-    """
-    plano = u"".join(c for c in unicodedata.normalize(u"NFKD", _u(nombre) or u"capa")
-                     if not unicodedata.combining(c))
-    limpio = _re.sub(u"[^0-9A-Za-z._-]+", u"_", plano).strip(u"_")
-    return limpio or u"capa"
+    """Nombre de capa -> nombre de fichero seguro."""
+    import parser_qgis
+    return parser_qgis.nombre_fichero(_u(nombre))
 
 
 def _nombre_unico(etiqueta, usados):
@@ -1490,7 +1549,7 @@ def _limpiar_dir_tmp(dir_tmp, avisos):
 
 
 def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
-               defquery=None, servicio=None):
+               defquery=None, servicio=None, sobrescribir=True):
     """Modo principal: un .qml (estilo de la capa viva) -> .lyr.
 
     Un .qml normal da una capa; un .qml rule-based da N (una .lyr por regla,
@@ -1502,7 +1561,12 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
     hace `parse_maplayer` con la del .qgz.
 
     `servicio`: origen de datos de una capa WMS/WMTS viva (`layer.source()`);
-    entonces no hay `ruta_dato` y el .lyr es de servicio."""
+    entonces no hay `ruta_dato` y el .lyr es de servicio.
+
+    `sobrescribir=False`: si un estilo por reglas fuera a pisar algun
+    `X_<regla>.lyr`, no convierte nada y los lista en `existentes`
+    (`SalidaExiste`). Esos nombres solo se saben aqui: quien eligio `X.lyr` en
+    un dialogo no sabe que se van a tocar otros. Por `X.lyr` ya pregunto el."""
     import parser_qgis
     dir_tmp, propio = _dir_tmp_por_defecto(dir_tmp)
     avisos_globales = []
@@ -1516,7 +1580,7 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
                 "error": _texto_error(e), "tipo_error": type(e).__name__,
                 "capas": [], "avisos": avisos_globales}
     base, ext = os.path.splitext(ruta_lyr_salida)
-    resultados = []
+    plan = []
     usados = set()
     for i, capa in enumerate(capas):
         if capa.nombre is None and nombre:
@@ -1528,7 +1592,17 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
             etiqueta = _nombre_unico(
                 _nombre_fichero(capa.nombre or (u"regla_%d" % i)), usados)
             salida = u"%s_%s%s" % (base, etiqueta, ext)
-        resultados.append(_emitir_capa_segura(capa, ruta_dato, salida, dir_tmp))
+        plan.append((capa, salida))
+    existentes = [s for c, s in plan if not c.rechazo and os.path.exists(s)] \
+        if len(plan) > 1 and not sobrescribir else []
+    if existentes:
+        return {"ok": False, "modo": "qml", "entrada": ruta_qml,
+                "error": u"ya existen: %s" % u", ".join(
+                    os.path.basename(s) for s in existentes),
+                "tipo_error": "SalidaExiste", "existentes": existentes,
+                "capas": [], "avisos": avisos_globales}
+    resultados = [_emitir_capa_segura(capa, ruta_dato, salida, dir_tmp)
+                  for capa, salida in plan]
     if propio:
         _limpiar_dir_tmp(dir_tmp, avisos_globales)
     return {"ok": all(r["ok"] for r in resultados) if resultados else False,
@@ -1753,20 +1827,41 @@ def _es_rota_esperada(capa_arcpy, remap):
 
 
 def _capas_del_documento(mxd):
-    """Capas y grupos PROPIOS del documento, sin bajar dentro de una capa de
-    servicio (un WMS aparece en ListLayers con todas sus subcapas)."""
+    """Capas y grupos PROPIOS del documento (todos los marcos), sin bajar
+    dentro de una capa de servicio (un WMS aparece en ListLayers con todas sus
+    subcapas). -> [(capa, es_grupo)]."""
     import arcpy
-    servicios, propias = [], []
-    for capa in arcpy.mapping.ListLayers(mxd):
-        nombre = capa.longName
-        if any(nombre.startswith(s + u"\\") for s in servicios):
-            continue
-        es_servicio = capa.supports("SERVICEPROPERTIES") or \
-            getattr(capa, "isServiceLayer", False)
-        if es_servicio:
-            servicios.append(nombre)
-        propias.append((capa, capa.isGroupLayer and not es_servicio))
+    propias = []
+    for marco in arcpy.mapping.ListDataFrames(mxd):
+        servicios = []
+        for capa in arcpy.mapping.ListLayers(mxd, "", marco):
+            nombre = capa.longName
+            if any(nombre.startswith(s + u"\\") for s in servicios):
+                continue
+            es_servicio = capa.supports("SERVICEPROPERTIES") or \
+                getattr(capa, "isServiceLayer", False)
+            if es_servicio:
+                servicios.append(nombre)
+            propias.append((capa, capa.isGroupLayer and not es_servicio))
     return propias
+
+
+def _primer_nivel(mxd, marco):
+    """Capas y grupos de primer nivel de un marco, de arriba a abajo."""
+    import arcpy
+    return [c for c in arcpy.mapping.ListLayers(mxd, "", marco)
+            if u"\\" not in c.longName]
+
+
+def _plantilla_al_final(mxd, marco, n_plantilla):
+    """Baja las `n_plantilla` capas de primer nivel que ya traia la plantilla,
+    que tras `AddLayer(..., "BOTTOM")` quedan ARRIBA, debajo de las del
+    proyecto y en su orden."""
+    import arcpy
+    for _ in range(n_plantilla):
+        capas = _primer_nivel(mxd, marco)
+        if len(capas) > n_plantilla:
+            arcpy.mapping.MoveLayer(marco, capas[-1], capas[0], "AFTER")
 
 
 #: Valores de `agrupar_wms` del modo --mxd (None = no agrupar).
@@ -1903,13 +1998,21 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
     import arcpy
     import parser_qgis
     resultado = {"ok": False, "modo": "mxd", "entrada": ruta_qgz,
-                 "salida": ruta_mxd, "capas": [], "omitidas": [], "avisos": []}
+                 "salida": ruta_mxd, "capas": [], "omitidas": [], "avisos": [],
+                 "mxd_en_disco": False}
     avisos, omitidas = resultado["avisos"], resultado["omitidas"]
     if agrupar_wms not in (None,) + AGRUPAR_WMS:
         resultado.update({"error": u"agrupar_wms='%s' desconocido (validos: "
                                    u"%s)" % (agrupar_wms,
                                              u", ".join(AGRUPAR_WMS)),
                           "tipo_error": "ValueError"})
+        return resultado
+    if os.path.splitext(ruta_mxd)[1].lower() != u".mxd":
+        # arcpy lo rechaza al guardar, tras convertirlo todo y hablando de
+        # permisos y espacio en disco (R-23).
+        resultado.update({"error": u"la salida tiene que acabar en .mxd: %s"
+                                   % ruta_mxd,
+                          "tipo_error": "SalidaNoValida"})
         return resultado
     if os.path.exists(ruta_mxd):
         resultado.update({"error": u"%s ya existe: el modo --mxd no "
@@ -1977,10 +2080,21 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
 
     mxd = arcpy.mapping.MapDocument(plantilla)
     df = arcpy.mapping.ListDataFrames(mxd)[0]
-    previas = arcpy.mapping.ListLayers(mxd, "", df)
-    if previas:
-        avisos.append(u"la plantilla ya traia %d capas: se conservan debajo"
-                      % len(previas))
+    # Lo que ya traia la plantilla, contado igual que al verificar: en todos
+    # los marcos y sin las subcapas de un WMS. Hasta la v0.7.0 se contaba de
+    # otra forma y la verificacion fallaba sin motivo (R-20).
+    previas_capas = len([c for c, g in _capas_del_documento(mxd) if not g])
+    previas_grupos = len([c for c, g in _capas_del_documento(mxd) if g])
+    n_plantilla = len(_primer_nivel(mxd, df))
+    rotas_plantilla = [c.longName
+                       for c in arcpy.mapping.ListBrokenDataSources(mxd)]
+    if previas_capas or previas_grupos:
+        avisos.append(u"la plantilla ya traia %d capas y %d grupos: se "
+                      u"conservan debajo de las del proyecto"
+                      % (previas_capas, previas_grupos))
+    if rotas_plantilla:
+        avisos.append(u"la plantilla ya traia capas con la fuente rota: %s"
+                      % u", ".join(rotas_plantilla))
     srs, texto_srs = _srs_proyecto(raiz)
     if srs is not None:
         df.spatialReference = srs
@@ -2098,6 +2212,7 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
 
     try:
         poner(_arbol_qgs(raiz), None)
+        _plantilla_al_final(mxd, df, n_plantilla)
         extension = _extension_proyecto(raiz)
         if extension:
             df.extent = arcpy.Extent(*extension)
@@ -2106,6 +2221,7 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
         if not os.path.isdir(salida_dir):
             os.makedirs(salida_dir)
         mxd.saveACopy(ruta_mxd)
+        resultado["mxd_en_disco"] = True
     except Exception as e:
         resultado.update({"error": u"montando el MXD: %s" % _texto_error(e),
                           "tipo_error": type(e).__name__})
@@ -2114,12 +2230,20 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
         mxd = None  # suelta el documento (py2: no se puede `del` aqui)
 
     # Verificacion REABRIENDO lo guardado: lo que cuenta es el fichero.
-    m2 = arcpy.mapping.MapDocument(ruta_mxd)
+    try:
+        m2 = arcpy.mapping.MapDocument(ruta_mxd)
+    except Exception as e:
+        resultado.update({"error": u"ArcGIS no puede reabrir el MXD que acaba "
+                                   u"de guardar: %s" % _texto_error(e),
+                          "tipo_error": "VerificacionFallida"})
+        return resultado
     propias = _capas_del_documento(m2)
     rotas = arcpy.mapping.ListBrokenDataSources(m2)
     inesperadas = [c.longName for c in rotas
                    if not _es_rota_esperada(c, remap)]
-    n_previas = len(previas)
+    for nombre in rotas_plantilla:  # no son de esta conversion
+        if nombre in inesperadas:
+            inesperadas.remove(nombre)
     verificacion = {
         "capas": len([c for c, grupo in propias if not grupo]),
         "grupos": len([c for c, grupo in propias if grupo]),
@@ -2128,12 +2252,10 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
         "rotas_inesperadas": inesperadas,
         "arbol": [(u"x " if c.visible else u"- ") + c.longName
                   for c, _ in propias]}
-    if n_previas:
-        verificacion["capas_de_la_plantilla"] = n_previas
+    if previas_capas or previas_grupos:
+        verificacion["capas_de_la_plantilla"] = previas_capas + previas_grupos
     del m2
     resultado["verificacion"] = verificacion
-    previas_capas = len([c for c in previas if not c.isGroupLayer])
-    previas_grupos = n_previas - previas_capas
     esperado = {"capas": puestas["capas"] + previas_capas,
                 "grupos": puestas["grupos"] + previas_grupos}
     fallos = []
@@ -2151,7 +2273,6 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
                           "tipo_error": "VerificacionFallida"})
         return resultado
     resultado["ok"] = True
-    n_plantilla = len([c for c in previas if u"\\" not in c.longName])
     try:
         resultado["lyr_primer_nivel"] = _lyr_primer_nivel(ruta_mxd, dir_lyr,
                                                           n_plantilla)
@@ -2175,8 +2296,7 @@ def _lyr_primer_nivel(ruta_mxd, dir_lyr, n_plantilla):
     mxd = arcpy.mapping.MapDocument(ruta_mxd)
     try:
         df = arcpy.mapping.ListDataFrames(mxd)[0]
-        primer_nivel = [c for c in arcpy.mapping.ListLayers(mxd, "", df)
-                        if u"\\" not in c.longName]
+        primer_nivel = _primer_nivel(mxd, df)
         if n_plantilla:
             primer_nivel = primer_nivel[:-n_plantilla]
         rutas = []
@@ -2227,7 +2347,8 @@ def _imprimir_json(obj):
 #: una capa WMS/WMTS viva), uno de los dos.
 _CLAVES_ARGS_JSON = {
     "qml": (("qml", "salida"),
-            ("dato", "servicio", "nombre", "defquery", "dir_tmp")),
+            ("dato", "servicio", "nombre", "defquery", "dir_tmp",
+             "sobrescribir")),
     "mxd": (("qgz", "salida"), ("plantilla", "remap", "dir_tmp",
                                 "agrupar_wms")),
 }
@@ -2246,7 +2367,8 @@ def _leer_args_json(ruta):
     """
     f = open(ruta, "rb")
     try:
-        datos = json.loads(f.read().decode("utf-8"))
+        # utf-8-sig: el Bloc de notas y PowerShell anteponen un BOM.
+        datos = json.loads(f.read().decode("utf-8-sig"))
     finally:
         f.close()
     if not isinstance(datos, dict):
@@ -2391,7 +2513,8 @@ def _main(argv):
             "qml", datos["qml"], datos["salida"], 1, lambda: emitir_qml(
                 datos["qml"], datos.get("dato"), datos["salida"],
                 nombre=datos.get("nombre"), defquery=datos.get("defquery"),
-                dir_tmp=datos.get("dir_tmp"), servicio=datos.get("servicio")))
+                dir_tmp=datos.get("dir_tmp"), servicio=datos.get("servicio"),
+                sobrescribir=datos.get("sobrescribir", True)))
 
     if args.batch:
         if len(args.posicionales) != 2:

@@ -37,6 +37,10 @@ SHP_POLIGONOS = os.path.join(DIR_DATOS, "poligonos.shp")
 SHP_LINEAS = os.path.join(DIR_DATOS, "lineas.shp")
 SHP_PUNTOS = os.path.join(DIR_DATOS, "puntos.shp")
 RASTER = os.path.join(DIR_DATOS, "paleta.tif")
+#: Lineas que se cruzan entre si y hacen angulo (niveles, extremos y uniones).
+SHP_CRUCES = os.path.join(DIR_DATOS, "cruces.shp")
+#: 3x3 en 8 bits con la celda del centro SIN DATO (255).
+RASTER_NODATA = os.path.join(DIR_DATOS, "nodata.tif")
 GPKG = os.path.join(DIR_DATOS, "zonas.gpkg")
 GPKG_CAPA = GPKG + u"\\main.zonas"
 # Dos campos de texto con nulos: G y R. En la geodatabase son NULL de verdad;
@@ -110,6 +114,28 @@ def _preparar_datos():
                                   arcpy.Point(600100 + i * 100, 4200100)])
             cur.insertRow([arcpy.Polyline(puntos, sr), tipo])
         del cur
+
+    if not arcpy.Exists(SHP_CRUCES):
+        arcpy.CreateFeatureclass_management(DIR_DATOS, "cruces.shp",
+                                            "POLYLINE", spatial_reference=sr)
+        arcpy.AddField_management(SHP_CRUCES, "TIPO", "TEXT", field_length=20)
+        cur = arcpy.da.InsertCursor(SHP_CRUCES, ["SHAPE@", "TIPO"])
+        for tipo, vertices in ((u"A", [(20, 50), (180, 50)]),
+                               (u"B", [(60, 20), (60, 80)]),
+                               (u"A", [(110, 10), (140, 90), (170, 10)])):
+            cur.insertRow([arcpy.Polyline(arcpy.Array([
+                arcpy.Point(600000 + x, 4200000 + y) for x, y in vertices]),
+                sr), tipo])
+        del cur
+
+    if not arcpy.Exists(RASTER_NODATA):
+        import numpy
+        arr = numpy.array([[0, 60, 120], [180, 255, 240], [30, 90, 200]],
+                          dtype="uint8")
+        arcpy.NumPyArrayToRaster(arr, arcpy.Point(600000, 4200000), 10, 10,
+                                 255).save(RASTER_NODATA)
+        arcpy.DefineProjection_management(RASTER_NODATA, sr)
+        arcpy.CalculateStatistics_management(RASTER_NODATA)
 
     if not arcpy.Exists(SHP_PUNTOS):
         arcpy.CreateFeatureclass_management(DIR_DATOS, "puntos.shp", "POINT",
@@ -247,7 +273,8 @@ def _borrar_salida_previa(argv):
     if argv and argv[0] == u"--args-json":
         f = open(argv[1], "rb")
         try:
-            salidas.append(json.loads(f.read().decode("utf-8")).get("salida"))
+            salidas.append(json.loads(
+                f.read().decode("utf-8-sig")).get("salida"))
         finally:
             f.close()
     for salida in salidas:
@@ -1166,6 +1193,22 @@ def caso_etiquetas(fallos):
     _igual(fallos, lyr_dump.dump_lyr(lyr).get("etiquetas"), None,
            u"sin etiquetas si la expresion no se traduce")
 
+    # (R-17) Modo «Bloqueo»: QGIS no pinta la etiqueta; hasta la v0.7.0 el
+    # .lyr si. La sombra y el fondo no viajan, pero la etiqueta sale.
+    for nombre, con_etiqueta, textos in (
+            (u"etiquetas_bloqueo", False, (u"Bloqueo",)),
+            (u"etiquetas_sombra_fondo", True, (u"sombra", u"fondo"))):
+        lyr = _salida(nombre + u".lyr")
+        rc, out, err = _lanzar([os.path.join(DIR_QML, nombre + u".qml"),
+                                SHP_POLIGONOS, lyr])
+        capa = (((_json_estricto(out, fallos) or {}).get("capas")) or [{}])[0]
+        _igual(fallos, (rc, capa.get("ok")), (0, True), nombre)
+        _igual(fallos, bool(lyr_dump.dump_lyr(lyr).get("etiquetas")),
+               con_etiqueta, u"%s: etiquetas en el .lyr" % nombre)
+        for texto in textos:
+            if not any(texto in a for a in capa.get("avisos") or []):
+                fallos.append(u"%s: falta el aviso de %s" % (nombre, texto))
+
 
 # Color que QGIS 3.44.12 da al centro de cada celda de rgb.tif (fila, columna)
 # con cada fixture, leido del render (2026-09-25).
@@ -1909,6 +1952,29 @@ def _caso_batch_wms(fallos, salida, wms_local):
         fallos.append(u"no avisa de la subcapa que falta: %r" % avisos)
 
 
+QGZ_WMS_TILDE = os.path.join(RAIZ, "tests", "fixtures", "wms_tilde.qgz")
+
+
+def caso_wms_tilde(fallos):
+    """(R-15) Una subcapa WMS con tilde en el nombre se enciende. Hasta la
+    v0.7.0 el nombre llegaba roto y la capa fallaba."""
+    sys.path.insert(0, os.path.join(RAIZ, "tests"))
+    import wms_local
+    servidor = wms_local.arrancar()
+    try:
+        rc, out, err = _lanzar([u"--batch", QGZ_WMS_TILDE,
+                                os.path.join(DIR_OUT, u"wms_tilde")])
+        capa = ((_json_estricto(out, fallos) or {}).get("capas") or [{}])[0]
+        if not capa.get("ok"):
+            fallos.append(u"no salio: %r" % capa)
+            return
+        _igual(fallos, (lyr_dump.dump_lyr(capa["salida"]).get("wms")
+                        or {}).get("encendidas"), [u"L\xedmites"],
+               u"subcapa encendida")
+    finally:
+        servidor.shutdown()
+
+
 QGZ_XYZ = os.path.join(RAIZ, "tests", "fixtures", "xyz_wmts.qgz")
 
 
@@ -2409,6 +2475,331 @@ def caso_mxd_fallos_json(fallos):
            [], u"temporales sin borrar")
 
 
+def _plantilla_con_capas(ruta):
+    """Escribe una plantilla de DOS marcos con capas propias: en el primero,
+    un grupo, un WMS (que en ListLayers sale con todas sus subcapas), una capa
+    con la fuente rota y una suelta que se llama como una del proyecto; en el
+    segundo, una suelta. Necesita el WMS local en marcha."""
+    import arcpy
+    carpeta = os.path.dirname(ruta)
+    lyr_wms = os.path.join(carpeta, u"wms.lyr")
+    fuente = open(os.path.join(DIR_QML, "wms_capa_viva.source.txt"),
+                  "rb").read().decode("utf-8").strip()
+    _lanzar([u"--args-json", _escribir_args(u"args_wms_plantilla.json", {
+        u"qml": os.path.join(DIR_QML, u"wms_capa_viva.qml"),
+        u"servicio": fuente, u"salida": lyr_wms, u"nombre": u"WMS base"})])
+    import emisor
+    emisor._init_arcobjects()
+    grupo_vacio = emisor._lyr_grupo_vacio(carpeta)
+    efimero = os.path.join(carpeta, u"efimero.shp")
+    arcpy.CopyFeatures_management(SHP_PUNTOS, efimero)
+
+    doc = arcpy.mapping.MapDocument(
+        PLANTILLA_MXD.split(u"\\Standard Page Sizes")[0] +
+        u"\\Traditional Layouts\\LandscapeModernInset.mxd")
+    principal, detalle = arcpy.mapping.ListDataFrames(doc)
+    grupo = arcpy.mapping.Layer(grupo_vacio)
+    grupo.name = u"Base"
+    arcpy.mapping.AddLayer(principal, grupo, "BOTTOM")
+    grupo = arcpy.mapping.ListLayers(doc, u"Base", principal)[0]
+    for marco, dentro, dato, nombre in (
+            (principal, grupo, SHP_LINEAS, u"Rios base"),
+            (principal, None, None, u"WMS base"),
+            (principal, None, efimero, u"Rota base"),
+            (principal, None, SHP_POLIGONOS, u"Zonas por tipo"),
+            (detalle, None, SHP_POLIGONOS, u"Localizacion")):
+        capa = arcpy.mapping.Layer(lyr_wms) if dato is None else \
+            arcpy.MakeFeatureLayer_management(dato, nombre).getOutput(0)
+        capa.name = nombre
+        if dentro is None:
+            arcpy.mapping.AddLayer(marco, capa, "BOTTOM")
+        else:
+            arcpy.mapping.AddLayerToGroup(marco, dentro, capa, "BOTTOM")
+    doc.saveACopy(ruta)
+    del doc
+    arcpy.Delete_management(efimero)
+
+
+def caso_mxd_plantilla_con_capas(fallos):
+    """(R-20) --mxd con una plantilla que ya trae capas: quedan DEBAJO de las
+    del proyecto, la verificacion no las confunde (dos marcos, un WMS, una
+    fuente rota de la plantilla) y los .lyr de primer nivel son los del
+    proyecto. Hasta la v0.7.0 quedaban arriba y `lyr_primer_nivel` escribia
+    las de la plantilla y omitia las ultimas del proyecto."""
+    import shutil
+    import arcpy
+    sys.path.insert(0, os.path.join(RAIZ, "tests"))
+    import wms_local
+    carpeta = os.path.join(DIR_OUT, u"mxd_plantilla")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    os.makedirs(carpeta)
+    plantilla = os.path.join(carpeta, u"plantilla.mxd")
+    mxd = os.path.join(carpeta, u"proyecto.mxd")
+    servidor = wms_local.arrancar()
+    try:
+        _plantilla_con_capas(plantilla)
+        rc, out, err = _lanzar([u"--mxd", QGZ_MXD, mxd,
+                                u"--plantilla", plantilla])
+        datos = _json_estricto(out, fallos) or {}
+        doc = arcpy.mapping.MapDocument(mxd)
+        marcos = [[c.name for c in arcpy.mapping.ListLayers(doc, "", df)
+                   if u"\\" not in c.longName]
+                  for df in arcpy.mapping.ListDataFrames(doc)]
+        del doc
+    finally:
+        servidor.shutdown()
+    _igual(fallos, marcos, [
+        [u"Zonas por tipo", u"Grupo A", u"RGB",
+         u"Base", u"WMS base", u"Rota base", u"Zonas por tipo"],
+        [u"Localizacion"]], u"primer nivel de cada marco")
+    _igual(fallos, (rc, datos.get("ok"), datos.get("error")), (0, True, None),
+           u"--mxd con la plantilla con capas")
+    _igual(fallos, [os.path.basename(r) for r in
+                    datos.get("lyr_primer_nivel") or []],
+           [u"01_Zonas_por_tipo.lyr", u"02_Grupo_A.lyr", u"03_RGB.lyr"],
+           u".lyr de primer nivel")
+    avisos = u" | ".join(datos.get("avisos") or [])
+    for trozo in (u"debajo", u"Rota base"):
+        if trozo not in avisos:
+            fallos.append(u"ningun aviso dice '%s': %s" % (trozo, avisos))
+
+
+#: QGIS 3.44.15, `generar_fixtures_qgis.py niveles_simbolo`: color en el cruce
+#: de A y B y a 10 px a derecha, izquierda, abajo y arriba.
+COLORES_QGIS_NIVELES = [u"#ffdc00", u"#ffdc00", u"#ffdc00", u"#00a0ff",
+                        u"#00a0ff"]
+
+
+def _colores_en_cruce(ruta_lyr, png):
+    """Los mismos cinco puntos que mira el generador, en un render de ArcMap a
+    96 ppp situado con su world file."""
+    import arcpy
+    mxd = arcpy.mapping.MapDocument(PLANTILLA_MXD)
+    df = arcpy.mapping.ListDataFrames(mxd)[0]
+    df.spatialReference = arcpy.SpatialReference(25830)
+    arcpy.mapping.AddLayer(df, arcpy.mapping.Layer(ruta_lyr))
+    df.extent = arcpy.Extent(600000, 4200000, 600200, 4200100)
+    arcpy.mapping.ExportToPNG(mxd, png, df, df_export_width=800,
+                              df_export_height=400, world_file=True)
+    del mxd
+    a = arcpy.RasterToNumPyArray(png)
+    tfw = [float(v) for v in open(png[:-4] + ".pgw").read().split()]
+    x = int(round((600060 - tfw[4]) / tfw[0]))
+    y = int(round((4200050 - tfw[5]) / tfw[3]))
+    return [u"#%02x%02x%02x" % tuple(int(a[b, y + dy, x + dx])
+                                     for b in range(3))
+            for dx, dy in ((0, 0), (10, 0), (-10, 0), (0, 10), (0, -10))]
+
+
+def caso_niveles_simbolo(fallos):
+    """(R-18) Niveles de simbolo de QGIS -> niveles de simbolo de ArcMap: en
+    el cruce de dos carreteras no se ve el borde. Hasta la v0.7.0 se perdian
+    sin aviso y el borde cortaba el cruce. Comparado por render."""
+    lyr = _salida(u"niveles.lyr")
+    rc, out, err = _lanzar([os.path.join(DIR_QML, "niveles_simbolo.qml"),
+                            SHP_CRUCES, lyr])
+    if not (_json_estricto(out, fallos) or {}).get("ok"):
+        fallos.append(u"no convirtio: %r" % out[:400])
+        return
+    _igual(fallos, _colores_en_cruce(lyr, _salida(u"niveles.png")),
+           COLORES_QGIS_NIVELES, u"colores en el cruce")
+    _igual(fallos, lyr_dump.dump_lyr(lyr).get("niveles_simbolo"), True,
+           u"la capa usa niveles")
+    lyr = _salida(u"multicapa_sin_niveles.lyr")
+    _lanzar([os.path.join(DIR_QML, "linea_multicapa.qml"), SHP_LINEAS, lyr])
+    _igual(fallos, lyr_dump.dump_lyr(lyr).get("niveles_simbolo"), None,
+           u"sin niveles en QGIS, sin niveles en ArcMap")
+
+
+def caso_extremos_uniones(fallos):
+    """(R-18) Extremo plano y union en inglete en una linea gruesa y en el
+    borde de un poligono. La linea simple de ArcMap es siempre redonda (medido
+    por render): la redonda de QGIS y la fina salen como siempre."""
+    for nombre, dato, esperado in (
+            (u"plano", SHP_CRUCES, (u"CartographicLine", 0, 0)),
+            (u"redondo", SHP_CRUCES, (u"SimpleLine", None, None)),
+            (u"plano_fino", SHP_CRUCES, (u"SimpleLine", None, None)),
+            (u"poligono", SHP_POLIGONOS, (u"CartographicLine", 2, 0)),
+            (u"poligono_redondo", SHP_POLIGONOS, (u"SimpleLine", None, None))):
+        lyr = _salida(u"extremos_%s.lyr" % nombre)
+        _lanzar([os.path.join(DIR_QML, "extremos_%s.qml" % nombre), dato, lyr])
+        s = lyr_dump.dump_lyr(lyr)["renderer"]["simbolo"]
+        s = s.get("contorno", s)
+        _igual(fallos, (s.get("tipo"), s.get("cap"), s.get("join")), esperado,
+               nombre)
+
+
+#: QGIS 3.44.15, `generar_fixtures_qgis.py raster_ajuste_color`: color de cada
+#: celda de nodata.tif (la del centro es NoData), por filas.
+COLORES_QGIS_AJUSTE = {
+    u"discreto": [u"#f93cff #f93cff #0527ff", u"#0527ff #00ff00 #05ffff",
+                  u"#f93cff #0527ff #05ffff"],
+    u"gris": [u"#ffffff #e1e1e1 #a5a5a5", u"#696969 #1eff1e #2d2d2d",
+              u"#ffffff #c3c3c3 #555555"],
+    u"interpolado": [u"#1956f4 #99adad #f4f456", u"#e3993b #ff00ff #d11919",
+                     u"#6284d1 #c9d184 #de7731"],
+    u"paletted": [u"#ff4244 #5fa6e0 #75d772", u"#c076cb #ff28ff #ffa728",
+                  u"#ce7e50 #ffa9e7 #a8a8a8"],
+}
+
+
+def caso_raster_ajuste_color(fallos):
+    """(R-18) Brillo, contraste, gamma, invertir y color de NoData en los
+    renderers de una banda, celda a celda contra QGIS. Hasta la v0.7.0 se
+    perdian sin aviso."""
+    for nombre, filas in sorted(COLORES_QGIS_AJUSTE.items()):
+        lyr = _salida(u"ajuste_%s.lyr" % nombre)
+        rc, out, err = _lanzar([
+            os.path.join(DIR_QML, "raster_ajuste_%s.qml" % nombre),
+            RASTER_NODATA, lyr])
+        if not (_json_estricto(out, fallos) or {}).get("ok"):
+            fallos.append(u"%s no convirtio: %r" % (nombre, out[:400]))
+            continue
+        obtenido = _colores_celdas_arcmap(lyr, _salida(
+            u"ajuste_%s.png" % nombre))
+        for f in range(3):
+            for c in range(3):
+                e = _hex_rgb(filas[f].split()[c])
+                if max(abs(a - b) for a, b in zip(obtenido[f][c], e)) > 6:
+                    fallos.append(u"%s celda (%d, %d): QGIS %r, ArcMap %r"
+                                  % (nombre, f, c, e, obtenido[f][c]))
+
+
+def caso_mxd_verificacion_fallida(fallos):
+    """(R-22) Un .mxd que se guarda pero no pasa la verificacion (o que no se
+    deja reabrir) sale con `ok: false` y `mxd_en_disco: true`: el plugin decia
+    «No se pudo crear» con el fichero en la carpeta. Se simula: no hay forma
+    estable de que ArcMap guarde mal."""
+    import shutil
+    import arcpy
+    import emisor
+    carpeta = os.path.join(DIR_OUT, u"mxd_verificacion")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    os.makedirs(carpeta)
+    abrir = arcpy.mapping.MapDocument
+
+    def no_reabre(ruta):
+        if os.path.basename(ruta) == u"b.mxd":
+            raise ValueError(u"simulado")
+        return abrir(ruta)
+    contar = emisor._capas_del_documento
+    for nombre, modulo, atributo, falso in (
+            (u"a.mxd", emisor, "_capas_del_documento",
+             lambda mxd: contar(mxd)[1:]),
+            (u"b.mxd", arcpy.mapping, "MapDocument", no_reabre)):
+        mxd = os.path.join(carpeta, nombre)
+        original = getattr(modulo, atributo)
+        setattr(modulo, atributo, falso)
+        try:
+            rc, out = _main_en_proceso([u"--mxd", QGZ_MAYUSCULAS, mxd])
+        finally:
+            setattr(modulo, atributo, original)
+        datos = _json_estricto(out, fallos) or {}
+        _igual(fallos, (rc, datos.get("ok"), datos.get("tipo_error"),
+                        datos.get("mxd_en_disco"), os.path.isfile(mxd)),
+               (2, False, u"VerificacionFallida", True, True), nombre)
+    rc, out, err = _lanzar([u"--mxd", QGZ_MAYUSCULAS,
+                            os.path.join(carpeta, u"a.mxd")])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (datos.get("tipo_error"), datos.get("mxd_en_disco")),
+           (u"SalidaExiste", False), u"el .mxd de otro no es de esta pasada")
+
+
+def caso_reglas_con_funciones(fallos):
+    """(R-16) Reglas con funciones de QGIS. En shapefile y GDB arcpy fallaba
+    con ERROR 000358; en GeoPackage era peor: SQLite toma `$area` por un
+    parametro vacio y la regla salia `ok` y sin entidades. Lo que solo acepta
+    algun formato llega a arcpy, y el error dice que filtro es."""
+    for dato, formato in ((SHP_POLIGONOS, u"shp"), (GPKG_CAPA, u"gpkg")):
+        rc, out, err = _lanzar([u"--args-json", _escribir_args(
+            "args_funciones.json", {
+                u"qml": os.path.join(DIR_QML, "reglas_con_funciones.qml"),
+                u"dato": dato, u"salida": _salida(u"fun_%s.lyr" % formato)})])
+        capas = (_json_estricto(out, fallos) or {}).get("capas") or []
+        _igual(fallos, [(c["nombre"], c["ok"]) for c in capas],
+               [(u"Minusculas", True), (u"Area", False), (u"Regex", False),
+                (u"Ilike", False), (u"Variable", False), (u"Literal", True),
+                (u"Resto", False)], formato)
+        for c in capas:
+            if not c["ok"] and (c.get("tipo_error") != u"SimbologiaNoSoportada"
+                                or u"000358" in c["error"]):
+                fallos.append(u"%s %s: %r" % (formato, c["nombre"], c))
+    rc, out, err = _lanzar([
+        os.path.join(DIR_QML, "poligono_simple.qml"), SHP_POLIGONOS,
+        _salida(u"coalesce.lyr"), u"--defquery", u"coalesce(\"TIPO\",'') = 'A'"])
+    c = ((_json_estricto(out, fallos) or {}).get("capas") or [{}])[0]
+    if c.get("ok") or c.get("tipo_error") != u"SimbologiaNoSoportada" or \
+            u"no acepta el filtro" not in (c.get("error") or u"") or \
+            u"coalesce(" not in c["error"]:
+        fallos.append(u"filtro que el shapefile no admite: %r" % c)
+
+
+def caso_menores_r23(fallos):
+    """(R-23) Errores de arcpy sin mojibake, nombre en un .qml por reglas sin
+    etiqueta, --mxd con una salida que no es .mxd y args-json con BOM."""
+    shp = os.path.join(DIR_QML, "poligono_simple.qml")
+    rc, out, err = _lanzar([shp, os.path.join(DIR_DATOS, u"Vías.shp"),
+                            _salida(u"r23.lyr")])
+    error = (((_json_estricto(out, fallos) or {}).get("capas") or [{}])[0]
+             .get("error") or u"")
+    if u"Vías.shp" not in error or u"Ã" in error:
+        fallos.append(u"error de arcpy con mojibake: %s" % error)
+
+    args = _escribir_args("args_r23.json", {
+        u"qml": os.path.join(DIR_QML, "reglas_sin_etiqueta.qml"),
+        u"dato": SHP_POLIGONOS, u"salida": _salida(u"r23.lyr"),
+        u"nombre": u"Zonas"})
+    con_bom = b"\xef\xbb\xbf" + open(args, "rb").read()
+    open(args, "wb").write(con_bom)
+    rc, out, err = _lanzar([u"--args-json", args])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, [(c.get("nombre"), os.path.basename(c.get("salida") or u""))
+                    for c in datos.get("capas") or []],
+           [(u"Zonas", u"r23_Zonas.lyr"), (u"Tipo B", u"r23_Tipo_B.lyr")],
+           u"reglas sin etiqueta, args con BOM (%s)" % datos.get("error"))
+
+    carpeta = os.path.join(DIR_OUT, u"r23")
+    for salida in (os.path.join(carpeta, u"sin_extension"),
+                   os.path.join(carpeta, u"otra.lyr")):
+        rc, out, err = _lanzar([u"--mxd", QGZ_MAYUSCULAS, salida])
+        datos = _json_estricto(out, fallos) or {}
+        if rc != 2 or u".mxd" not in (datos.get("error") or u"") \
+                or os.path.basename(salida) not in datos["error"]:
+            fallos.append(u"salida no .mxd: %s %s" % (rc, datos.get("error")))
+    _igual(fallos, os.path.isdir(carpeta), False,
+           u"no convierte nada antes de mirar la salida")
+
+
+def caso_reglas_no_pisa(fallos):
+    """(R-22) Con `sobrescribir: false`, un estilo por reglas no pisa los
+    `X_<regla>.lyr` que ya existen: los lista y no convierte nada. El dialogo
+    de QGIS solo pregunta por `X.lyr`, que no es ninguno de ellos."""
+    base = _salida(u"pisa.lyr")
+    previo = _salida(u"pisa_Resto.lyr")
+    open(previo, "wb").write(b"del usuario")
+    args = {u"qml": os.path.join(DIR_QML, "reglas_con_desmarcada.qml"),
+            u"dato": SHP_LINEAS, u"salida": base, u"sobrescribir": False}
+    rc, out, err = _lanzar([u"--args-json",
+                            _escribir_args("args_pisa.json", args)])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (rc, datos.get("tipo_error"), datos.get("existentes"),
+                    datos.get("capas")),
+           (1, u"SalidaExiste", [previo], []), u"sin permiso para pisar")
+    _igual(fallos, (open(previo, "rb").read(),
+                    os.path.exists(_salida(u"pisa_Rios.lyr"))),
+           (b"del usuario", False), u"no se toca nada")
+    args[u"sobrescribir"] = True
+    rc, out, err = _lanzar([u"--args-json",
+                            _escribir_args("args_pisa.json", args)])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (rc, datos.get("ok"), len(datos.get("capas") or [])),
+           (0, True, 2), u"con permiso")
+    _igual(fallos, lyr_dump.dump_lyr(previo).get("nombre"), u"Resto",
+           u"sustituido")
+
+
 def _main_en_proceso(argv):
     """emisor._main en ESTE proceso, con el stdout capturado."""
     import StringIO
@@ -2552,6 +2943,7 @@ CASOS = [
     ("batch_remap", caso_batch_remap),
     ("nombres_mayusculas", caso_nombres_mayusculas),
     ("batch_wms", caso_batch_wms),
+    ("wms_tilde", caso_wms_tilde),
     ("xyz_que_es_wmts", caso_xyz_que_es_wmts),
     ("modo_mxd", caso_modo_mxd),
     ("mxd_regla_fallida", caso_mxd_regla_fallida),
@@ -2564,6 +2956,14 @@ CASOS = [
     ("graduado", caso_graduado),
     ("postgis_sin_contrasena", caso_postgis_sin_contrasena),
     ("mxd_fallos_json", caso_mxd_fallos_json),
+    ("mxd_plantilla_con_capas", caso_mxd_plantilla_con_capas),
+    ("niveles_simbolo", caso_niveles_simbolo),
+    ("extremos_uniones", caso_extremos_uniones),
+    ("raster_ajuste_color", caso_raster_ajuste_color),
+    ("mxd_verificacion_fallida", caso_mxd_verificacion_fallida),
+    ("reglas_con_funciones", caso_reglas_con_funciones),
+    ("menores_r23", caso_menores_r23),
+    ("reglas_no_pisa", caso_reglas_no_pisa),
     ("version_arcgis", caso_version_arcgis),
     ("parser_sin_arcobjects", caso_parser_sin_arcobjects),
 ]

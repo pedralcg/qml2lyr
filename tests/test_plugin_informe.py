@@ -12,6 +12,7 @@ que el MXD salio y comprobado, que capas no entraron y por que, y los avisos.
 import importlib.util
 import os
 import sys
+import tempfile
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -47,6 +48,51 @@ def test_mxd_error(fallos):
         fallos.append("titulo/ok del error: %r %r" % (titulo, ok))
     if "ya existe" not in texto or "SalidaExiste" not in texto:
         fallos.append("el error no se ve: %r" % texto)
+
+
+def test_mxd_en_disco_sin_verificar(fallos):
+    """(R-22) El .mxd esta en la carpeta aunque no pase la comprobacion."""
+    titulo, texto, ok = informe.resumen_mxd({
+        "ok": False, "salida": "C:\\x\\p.mxd", "mxd_en_disco": True,
+        "error": "fuentes rotas al reabrir: LIC",
+        "tipo_error": "VerificacionFallida", "omitidas": [], "capas": []})
+    if ok or "No se pudo" in titulo or "p.mxd" not in titulo:
+        fallos.append("titulo/ok: %r %r" % (titulo, ok))
+    for esperado in ("C:\\x\\p.mxd", "fuentes rotas al reabrir: LIC",
+                     "se sustituye"):
+        if esperado not in texto:
+            fallos.append("falta %r: %r" % (esperado, texto))
+
+
+def test_reintento(fallos):
+    """(R-22) Solo se sustituye el .mxd fallido que dejo el plugin, y solo si
+    nadie lo ha tocado desde entonces."""
+    with tempfile.TemporaryDirectory() as d:
+        mxd, otro = os.path.join(d, "p.mxd"), os.path.join(d, "o.mxd")
+        for ruta in (mxd, otro):
+            with open(ruta, "wb") as f:
+                f.write(b"x")
+        fallido = informe.MxdFallido()
+        if fallido.es(mxd):
+            fallos.append("sin fallo previo no hay nada que sustituir")
+        fallido.anotar({"ok": True, "salida": mxd, "mxd_en_disco": True})
+        if fallido.es(mxd):
+            fallos.append("un .mxd bueno no se sustituye")
+        fallido.anotar({"ok": False, "salida": mxd, "mxd_en_disco": False})
+        if fallido.es(mxd):
+            fallos.append("un .mxd que ya estaba no se sustituye")
+        fallido.anotar({"ok": False, "salida": mxd, "mxd_en_disco": True})
+        if not fallido.es(mxd.upper() if os.name == "nt" else mxd):
+            fallos.append("el fallido deberia poder sustituirse")
+        if fallido.es(otro):
+            fallos.append("otro .mxd no se sustituye")
+        with open(mxd, "ab") as f:
+            f.write(b"guardado en ArcMap")
+        if fallido.es(mxd):
+            fallos.append("si alguien lo ha guardado despues, no se sustituye")
+        os.remove(mxd)
+        if fallido.es(mxd):
+            fallos.append("ya no existe")
 
 
 TESTS = [(n, f) for n, f in sorted(globals().items())

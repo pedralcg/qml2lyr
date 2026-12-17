@@ -51,7 +51,7 @@ definidas por datos, ArcGIS Pro `.lyrx`…) y por qué está en [`docs/limitacio
 
 ## Requisitos
 
-- Windows con **QGIS 3.22 a 4.x** y **ArcGIS Desktop 10.5** (licencia Advanced) en la
+- Windows con **QGIS 3.44 a 4.x** y **ArcGIS Desktop 10.5** (licencia Advanced) en la
   misma máquina.
 - El Python 2.7 de ArcGIS: `C:\Python27\ArcGIS10.5\python.exe`. ArcGIS **no**
   trae `comtypes`, pero el zip del plugin ya lo lleva dentro. Solo hace falta
@@ -119,6 +119,7 @@ src/        parser del XML de QGIS → modelo intermedio → emisor (arcpy + Arc
 plugin/     el plugin de QGIS
 tests/      fixtures (.qml, .qgz) y tests del parser
 docs/       limitaciones conocidas
+CHANGELOG.md  qué cambia en cada versión
 ```
 
 El modelo intermedio (`src/modelo.py`) no sabe nada de QGIS ni de ArcMap: está
