@@ -29,7 +29,8 @@ obligatorios: con un solo mantenedor nadie podría aprobar sus propios PR.
    esté en verde (squash), y borrar la rama.
 5. **Versiones**: la etiqueta (`vX.Y.Z`) se crea sobre `main` **después** del
    merge, nunca en una rama. Subir antes `version=` en `plugin/qml2lyr/metadata.txt`
-   (por PR). Al empujar el tag, `release.yml` empaqueta con `plugin/empaquetar.py`
+   (por PR), con su entrada en `CHANGELOG.md` (completa) y en `changelog=` del
+   `metadata.txt` (solo la última); `tests/test_empaquetar.py` lo comprueba. Al empujar el tag, `release.yml` empaqueta con `plugin/empaquetar.py`
    y adjunta `qml2lyr-qgis-plugin-X.Y.Z.zip` al release (nunca `qml2lyr-X.Y.Z.zip`:
    se llama igual que el «Source code» de GitHub y el usuario baja el que no es); **aborta si el tag no casa con
    `version=`**.
@@ -501,9 +502,11 @@ es un WMTS contra la URL base.
   fixtures. Es lo que corre el CI. El CI comprueba además que `parser_qgis`
   **importa en Python 3** (`python -W error`): nada de literales `ur""`, y las
   barras de las regex escapadas (`u"\\s"`).
-- **`tests/test_plugin_informe.py`**, **`test_plugin_datos.py`** y
-  **`test_plugin_rutas.py`** — py3 sin QGIS (CI `plugin (py3)`): el informe del
-  `.mxd`, la resolución del dato y el mensaje de versión de ArcGIS.
+- **`tests/test_plugin_informe.py`**, **`test_plugin_datos.py`**,
+  **`test_plugin_rutas.py`** y **`test_plugin_runner.py`** — py3 sin QGIS (CI
+  `plugin (py3)`): el informe del `.mxd` y su reintento, la resolución del dato y
+  el nombre de fichero (plugin y motor, caso a caso), los ajustes y las rutas, y
+  el puente con el Python 2.7 (argumentos, entorno y errores).
 - **`tests/test_empaquetar.py`** — py3 (CI): el empaquetador aborta con un tag
   que no casa o con código en una subcarpeta de `src/` (ni él ni `deploy.ps1`
   la copiarían).

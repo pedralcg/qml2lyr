@@ -4,6 +4,7 @@
 
     python tests/test_empaquetar.py
 """
+import configparser
 import contextlib
 import importlib.util
 import io
@@ -45,6 +46,17 @@ def main():
         open(os.path.join(emp.DIR_SRC, "emisores", "lyrx.py"), "w").close()
         if "emisores" not in (_error() or ""):
             fallos.append("un subpaquete de src/ se omite en silencio")
+
+    # La version publicada tiene que estar en los dos historiales (R-27): el
+    # CHANGELOG y el que ensena el gestor de complementos de QGIS.
+    version = emp.version_metadata()
+    with open(os.path.join(RAIZ, "CHANGELOG.md"), encoding="utf-8") as f:
+        if "\n## [%s] - " % version not in f.read():
+            fallos.append("CHANGELOG.md no tiene la version %s" % version)
+    cp = configparser.ConfigParser()
+    cp.read(os.path.join(emp.DIR_PLUGIN, "metadata.txt"), encoding="utf-8")
+    if version not in cp.get("general", "changelog", fallback=""):
+        fallos.append("metadata.txt: changelog sin la version %s" % version)
 
     # Dentro de `echo "...$(cmd)"` el shell pierde el fallo de cmd.
     with open(os.path.join(RAIZ, ".github", "workflows", "release.yml"),

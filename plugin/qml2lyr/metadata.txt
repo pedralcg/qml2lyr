@@ -7,7 +7,15 @@ qgisMaximumVersion=4.99
 supportsQt6=True
 description=Guarda el estilo de la capa activa como .lyr de ArcMap 10.5, o el proyecto entero como .mxd (direccion QGIS -> ArcMap).
 about=Convierte la simbologia de la capa activa (vectorial, raster, WMS o WMTS) a un archivo .lyr de ArcMap 10.5, o monta un .mxd con todo el proyecto (grupos, orden y visibilidad). La escritura del .lyr la hace el motor ArcObjects a traves del Python 2.7 de ArcGIS por subproceso, asi que requiere QGIS Y ArcGIS Desktop 10.5 instalados en la misma maquina. Cubre la direccion QGIS->ArcMap, que SLYR no ofrece en su version gratuita.
-version=0.7.0
+version=0.8.0
+changelog=
+    0.8.0 (2026-12-17)
+    - Se trasladan los niveles de simbolo, los extremos y uniones de linea y, en los raster, el color de NoData, el brillo y el contraste.
+    - Avisa de lo que se perdia sin decir nada: modo de fusion, efectos, diagramas, orden por campo...
+    - Una regla con funciones que ArcMap no evalua se rechaza diciendo cual (en un GeoPackage salia vacia).
+    - El .mxd con una plantilla con capas las deja debajo, y un intento fallido se puede repetir.
+    - Minimo QGIS 3.44.
+    Historial completo: https://github.com/pedralcg/qml2lyr/blob/main/CHANGELOG.md
 author=Pedro Alcoba Gomez
 email=pedro@pedralcg.dev
 tracker=https://github.com/pedralcg/qml2lyr/issues

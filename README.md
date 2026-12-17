@@ -119,6 +119,7 @@ src/        parser del XML de QGIS → modelo intermedio → emisor (arcpy + Arc
 plugin/     el plugin de QGIS
 tests/      fixtures (.qml, .qgz) y tests del parser
 docs/       limitaciones conocidas
+CHANGELOG.md  qué cambia en cada versión
 ```
 
 El modelo intermedio (`src/modelo.py`) no sabe nada de QGIS ni de ArcMap: está
