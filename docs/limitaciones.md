@@ -182,6 +182,11 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   grupo mete el grupo entero, con su árbol, simbología y visibilidades. Si no se
   pueden escribir, el `.mxd` sale igual y se avisa.
 
+- Un `.mxd` que se guarda pero **no pasa la comprobación** al reabrirlo se queda
+  en disco y el informe lo dice (hasta la v0.7.0 decía «No se pudo crear»). Si se
+  vuelve a exportar con el mismo nombre y nadie lo ha modificado, se sustituye;
+  cualquier otro `.mxd` existente no se sobrescribe nunca.
+
 ## 3. Degradaciones que ArcMap 10.5 no puede representar (se avisan)
 
 ArcMap tiene menos expresividad que QGIS en varios puntos. El motor emite el

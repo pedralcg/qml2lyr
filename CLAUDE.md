@@ -91,7 +91,7 @@ errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
 - **Recomendado, y el que usa siempre el plugin**: `emisor.py --args-json
   <args.json>` — fichero **UTF-8**. Clave `modo`: `"qml"` (por defecto: `qml`,
   `salida` y `dato` **o** `servicio` —el `source()` de una capa WMS/WMTS viva—,
-  más `nombre`, `defquery`, `dir_tmp`) o `"mxd"` (`qgz`, `salida`, más
+  más `nombre`, `defquery`, `dir_tmp` y `sobrescribir`) o `"mxd"` (`qgz`, `salida`, más
   `plantilla`, `remap` como lista de `"ORIGEN=DESTINO"`, `dir_tmp`, `agrupar_wms`
   `"grupo"`/`"proyecto"`). Las claves se
   validan por modo: una desconocida o de otro modo se **rechaza** (una errata
@@ -101,7 +101,9 @@ errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
 - Posicional (clásico, retrocompatible): `emisor.py <estilo.qml> <ruta_dato>
   <salida.lyr> [--nombre N] [--defquery Q]` — el plugin genera el `.qml` de la
   capa viva con `saveNamedStyle`. `parse_qml` soporta vectorial y ráster. Un
-  `.qml` rule-based da N `.lyr` (sufijo `_<etiqueta>`).
+  `.qml` rule-based da N `.lyr` (sufijo `_<etiqueta>`). Con `sobrescribir:
+  false` (lo que manda el plugin) y alguno ya en disco, no convierte:
+  `SalidaExiste` y la lista en `existentes`; el plugin pregunta y relanza.
 - Batch: `emisor.py --batch <proyecto.qgz> <dir_salida> [--remap ORIGEN=DESTINO]...`
   — resuelve el datasource de cada capa (relativo al `.qgz` o absoluto/red) y
   emite un `.lyr` por capa. `--remap` (solo batch, repetible, primera regla que
@@ -124,7 +126,10 @@ errores y avisos (`_sin_credenciales`). Cuatro formas de llamarlo:
   un servicio), rutas relativas y fuentes rotas; una rota que apunta a un
   origen de `--remap` o a una unidad inexistente es esperada, cualquier otra da
   `ok=False`, `tipo_error: VerificacionFallida`, exit 2. Si el `.mxd` existe:
-  `SalidaExiste`. **`mxd.title` de arcpy no se guarda** (ni con `saveACopy` ni
+  `SalidaExiste`. `mxd_en_disco` dice si ESTA pasada dejó el `.mxd` escrito
+  (puede ser `true` con `ok=False`: `VerificacionFallida`); el plugin solo
+  sustituye en un reintento ese, y si nadie lo ha tocado (`informe.MxdFallido`).
+  **`mxd.title` de arcpy no se guarda** (ni con `saveACopy` ni
   con `save`): el título del proyecto no se traslada.
   `--agrupar-wms grupo|proyecto` (`_plan_agrupar_wms`): las WMS con la misma
   `url=`, opacidad y escalas van en UNA capa de ArcMap (hermanas de un grupo,

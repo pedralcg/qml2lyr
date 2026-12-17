@@ -1490,7 +1490,7 @@ def _limpiar_dir_tmp(dir_tmp, avisos):
 
 
 def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
-               defquery=None, servicio=None):
+               defquery=None, servicio=None, sobrescribir=True):
     """Modo principal: un .qml (estilo de la capa viva) -> .lyr.
 
     Un .qml normal da una capa; un .qml rule-based da N (una .lyr por regla,
@@ -1502,7 +1502,12 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
     hace `parse_maplayer` con la del .qgz.
 
     `servicio`: origen de datos de una capa WMS/WMTS viva (`layer.source()`);
-    entonces no hay `ruta_dato` y el .lyr es de servicio."""
+    entonces no hay `ruta_dato` y el .lyr es de servicio.
+
+    `sobrescribir=False`: si un estilo por reglas fuera a pisar algun
+    `X_<regla>.lyr`, no convierte nada y los lista en `existentes`
+    (`SalidaExiste`). Esos nombres solo se saben aqui: quien eligio `X.lyr` en
+    un dialogo no sabe que se van a tocar otros. Por `X.lyr` ya pregunto el."""
     import parser_qgis
     dir_tmp, propio = _dir_tmp_por_defecto(dir_tmp)
     avisos_globales = []
@@ -1516,7 +1521,7 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
                 "error": _texto_error(e), "tipo_error": type(e).__name__,
                 "capas": [], "avisos": avisos_globales}
     base, ext = os.path.splitext(ruta_lyr_salida)
-    resultados = []
+    plan = []
     usados = set()
     for i, capa in enumerate(capas):
         if capa.nombre is None and nombre:
@@ -1528,7 +1533,17 @@ def emitir_qml(ruta_qml, ruta_dato, ruta_lyr_salida, nombre=None, dir_tmp=None,
             etiqueta = _nombre_unico(
                 _nombre_fichero(capa.nombre or (u"regla_%d" % i)), usados)
             salida = u"%s_%s%s" % (base, etiqueta, ext)
-        resultados.append(_emitir_capa_segura(capa, ruta_dato, salida, dir_tmp))
+        plan.append((capa, salida))
+    existentes = [s for _, s in plan if os.path.exists(s)] \
+        if len(plan) > 1 and not sobrescribir else []
+    if existentes:
+        return {"ok": False, "modo": "qml", "entrada": ruta_qml,
+                "error": u"ya existen: %s" % u", ".join(
+                    os.path.basename(s) for s in existentes),
+                "tipo_error": "SalidaExiste", "existentes": existentes,
+                "capas": [], "avisos": avisos_globales}
+    resultados = [_emitir_capa_segura(capa, ruta_dato, salida, dir_tmp)
+                  for capa, salida in plan]
     if propio:
         _limpiar_dir_tmp(dir_tmp, avisos_globales)
     return {"ok": all(r["ok"] for r in resultados) if resultados else False,
@@ -1924,7 +1939,8 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
     import arcpy
     import parser_qgis
     resultado = {"ok": False, "modo": "mxd", "entrada": ruta_qgz,
-                 "salida": ruta_mxd, "capas": [], "omitidas": [], "avisos": []}
+                 "salida": ruta_mxd, "capas": [], "omitidas": [], "avisos": [],
+                 "mxd_en_disco": False}
     avisos, omitidas = resultado["avisos"], resultado["omitidas"]
     if agrupar_wms not in (None,) + AGRUPAR_WMS:
         resultado.update({"error": u"agrupar_wms='%s' desconocido (validos: "
@@ -2139,6 +2155,7 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
         if not os.path.isdir(salida_dir):
             os.makedirs(salida_dir)
         mxd.saveACopy(ruta_mxd)
+        resultado["mxd_en_disco"] = True
     except Exception as e:
         resultado.update({"error": u"montando el MXD: %s" % _texto_error(e),
                           "tipo_error": type(e).__name__})
@@ -2147,7 +2164,13 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
         mxd = None  # suelta el documento (py2: no se puede `del` aqui)
 
     # Verificacion REABRIENDO lo guardado: lo que cuenta es el fichero.
-    m2 = arcpy.mapping.MapDocument(ruta_mxd)
+    try:
+        m2 = arcpy.mapping.MapDocument(ruta_mxd)
+    except Exception as e:
+        resultado.update({"error": u"ArcGIS no puede reabrir el MXD que acaba "
+                                   u"de guardar: %s" % _texto_error(e),
+                          "tipo_error": "VerificacionFallida"})
+        return resultado
     propias = _capas_del_documento(m2)
     rotas = arcpy.mapping.ListBrokenDataSources(m2)
     inesperadas = [c.longName for c in rotas
@@ -2258,7 +2281,8 @@ def _imprimir_json(obj):
 #: una capa WMS/WMTS viva), uno de los dos.
 _CLAVES_ARGS_JSON = {
     "qml": (("qml", "salida"),
-            ("dato", "servicio", "nombre", "defquery", "dir_tmp")),
+            ("dato", "servicio", "nombre", "defquery", "dir_tmp",
+             "sobrescribir")),
     "mxd": (("qgz", "salida"), ("plantilla", "remap", "dir_tmp",
                                 "agrupar_wms")),
 }
@@ -2422,7 +2446,8 @@ def _main(argv):
             "qml", datos["qml"], datos["salida"], 1, lambda: emitir_qml(
                 datos["qml"], datos.get("dato"), datos["salida"],
                 nombre=datos.get("nombre"), defquery=datos.get("defquery"),
-                dir_tmp=datos.get("dir_tmp"), servicio=datos.get("servicio")))
+                dir_tmp=datos.get("dir_tmp"), servicio=datos.get("servicio"),
+                sobrescribir=datos.get("sobrescribir", True)))
 
     if args.batch:
         if len(args.posicionales) != 2:

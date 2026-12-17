@@ -2515,6 +2515,75 @@ def caso_mxd_plantilla_con_capas(fallos):
             fallos.append(u"ningun aviso dice '%s': %s" % (trozo, avisos))
 
 
+def caso_mxd_verificacion_fallida(fallos):
+    """(R-22) Un .mxd que se guarda pero no pasa la verificacion (o que no se
+    deja reabrir) sale con `ok: false` y `mxd_en_disco: true`: el plugin decia
+    «No se pudo crear» con el fichero en la carpeta. Se simula: no hay forma
+    estable de que ArcMap guarde mal."""
+    import shutil
+    import arcpy
+    import emisor
+    carpeta = os.path.join(DIR_OUT, u"mxd_verificacion")
+    if os.path.isdir(carpeta):
+        shutil.rmtree(carpeta)
+    os.makedirs(carpeta)
+    abrir = arcpy.mapping.MapDocument
+
+    def no_reabre(ruta):
+        if os.path.basename(ruta) == u"b.mxd":
+            raise ValueError(u"simulado")
+        return abrir(ruta)
+    contar = emisor._capas_del_documento
+    for nombre, modulo, atributo, falso in (
+            (u"a.mxd", emisor, "_capas_del_documento",
+             lambda mxd: contar(mxd)[1:]),
+            (u"b.mxd", arcpy.mapping, "MapDocument", no_reabre)):
+        mxd = os.path.join(carpeta, nombre)
+        original = getattr(modulo, atributo)
+        setattr(modulo, atributo, falso)
+        try:
+            rc, out = _main_en_proceso([u"--mxd", QGZ_MAYUSCULAS, mxd])
+        finally:
+            setattr(modulo, atributo, original)
+        datos = _json_estricto(out, fallos) or {}
+        _igual(fallos, (rc, datos.get("ok"), datos.get("tipo_error"),
+                        datos.get("mxd_en_disco"), os.path.isfile(mxd)),
+               (2, False, u"VerificacionFallida", True, True), nombre)
+    rc, out, err = _lanzar([u"--mxd", QGZ_MAYUSCULAS,
+                            os.path.join(carpeta, u"a.mxd")])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (datos.get("tipo_error"), datos.get("mxd_en_disco")),
+           (u"SalidaExiste", False), u"el .mxd de otro no es de esta pasada")
+
+
+def caso_reglas_no_pisa(fallos):
+    """(R-22) Con `sobrescribir: false`, un estilo por reglas no pisa los
+    `X_<regla>.lyr` que ya existen: los lista y no convierte nada. El dialogo
+    de QGIS solo pregunta por `X.lyr`, que no es ninguno de ellos."""
+    base = _salida(u"pisa.lyr")
+    previo = _salida(u"pisa_Resto.lyr")
+    open(previo, "wb").write(b"del usuario")
+    args = {u"qml": os.path.join(DIR_QML, "reglas_con_desmarcada.qml"),
+            u"dato": SHP_LINEAS, u"salida": base, u"sobrescribir": False}
+    rc, out, err = _lanzar([u"--args-json",
+                            _escribir_args("args_pisa.json", args)])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (rc, datos.get("tipo_error"), datos.get("existentes"),
+                    datos.get("capas")),
+           (1, u"SalidaExiste", [previo], []), u"sin permiso para pisar")
+    _igual(fallos, (open(previo, "rb").read(),
+                    os.path.exists(_salida(u"pisa_Rios.lyr"))),
+           (b"del usuario", False), u"no se toca nada")
+    args[u"sobrescribir"] = True
+    rc, out, err = _lanzar([u"--args-json",
+                            _escribir_args("args_pisa.json", args)])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, (rc, datos.get("ok"), len(datos.get("capas") or [])),
+           (0, True, 2), u"con permiso")
+    _igual(fallos, lyr_dump.dump_lyr(previo).get("nombre"), u"Resto",
+           u"sustituido")
+
+
 def _main_en_proceso(argv):
     """emisor._main en ESTE proceso, con el stdout capturado."""
     import StringIO
@@ -2671,6 +2740,8 @@ CASOS = [
     ("postgis_sin_contrasena", caso_postgis_sin_contrasena),
     ("mxd_fallos_json", caso_mxd_fallos_json),
     ("mxd_plantilla_con_capas", caso_mxd_plantilla_con_capas),
+    ("mxd_verificacion_fallida", caso_mxd_verificacion_fallida),
+    ("reglas_no_pisa", caso_reglas_no_pisa),
     ("version_arcgis", caso_version_arcgis),
     ("parser_sin_arcobjects", caso_parser_sin_arcobjects),
 ]

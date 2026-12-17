@@ -75,10 +75,13 @@ def _escribir_args_json(args):
 
 
 def ejecutar_qml(python27, emisor_py, qml, ruta_dato, salida_lyr, nombre=None,
-                 defquery=None, servicio=None):
+                 defquery=None, servicio=None, sobrescribir=False):
     """Una capa viva -> .lyr. `ruta_dato` para una capa de fichero, o
-    `servicio` (su `source()`) para una WMS/WMTS."""
-    args = {"qml": qml, "salida": salida_lyr}
+    `servicio` (su `source()`) para una WMS/WMTS. Sin `sobrescribir`, un
+    estilo por reglas que fuera a pisar `X_<regla>.lyr` devuelve
+    `SalidaExiste` y la lista en `existentes`."""
+    args = {"qml": qml, "salida": salida_lyr,
+            "sobrescribir": bool(sobrescribir)}
     if servicio:
         args["servicio"] = servicio
     else:

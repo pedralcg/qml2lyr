@@ -31,7 +31,7 @@ from qgis.core import QgsApplication, QgsProject, QgsTask, QgsVectorLayer
 from .compat_qt import (boton_mensaje, cursor_espera, nivel_mensaje,
                         tarea_sin_flags, tipos_capa)
 from .emisor_runner import ejecutar_mxd, ejecutar_qml, EmisorError
-from .informe import resumen_mxd
+from .informe import MxdFallido, resumen_mxd
 from .datos import dato_existe, resolver_dato
 from . import rutas
 from .settings_dialog import SettingsDialog
@@ -49,6 +49,7 @@ class Qml2LyrPlugin(object):
         # Referencia viva a la tarea en curso: si se suelta, Python la recoge
         # y QGIS se queda con un puntero colgando.
         self._tarea = None
+        self._mxd_fallido = MxdFallido()
 
     # ------------------------------------------------------------------ ciclo
     def initGui(self):
@@ -166,6 +167,20 @@ class Qml2LyrPlugin(object):
                         u"QGIS no generó el .qml de la capa.\n\n%s" % msg)
             return
 
+        try:
+            data = self._convertir(py27, emisor, tmp_qml, ruta_dato, salida,
+                                   nombre, defquery, servicio)
+        finally:
+            try:
+                os.remove(tmp_qml)
+            except OSError:
+                pass
+        if data is not None:
+            self._mostrar_resultado(data)
+
+    def _convertir(self, py27, emisor, tmp_qml, ruta_dato, salida, nombre,
+                   defquery, servicio, sobrescribir=False):
+        """Lanza el emisor -> su JSON, o None si ya se ha dicho todo."""
         # El emisor es sincrono y arrancar ArcObjects tarda varios segundos, asi
         # que el hilo de UI se bloquea. No hay progreso real posible sin mover el
         # emisor a un hilo/QProcess; al menos pintamos el mensaje y ponemos el
@@ -178,18 +193,28 @@ class Qml2LyrPlugin(object):
         try:
             data = ejecutar_qml(py27, emisor, tmp_qml, ruta_dato, salida,
                                 nombre=nombre, defquery=defquery,
-                                servicio=servicio)
+                                servicio=servicio, sobrescribir=sobrescribir)
         except EmisorError as e:
             self._error(u"Error al ejecutar el emisor", str(e))
-            return
+            return None
         finally:
             QApplication.restoreOverrideCursor()
-            try:
-                os.remove(tmp_qml)
-            except OSError:
-                pass
 
-        self._mostrar_resultado(data)
+        existentes = data.get("existentes") or []
+        if not existentes or sobrescribir:
+            return data
+        # Estilo por reglas: sale un .lyr por regla, con nombres que el
+        # dialogo de guardar no enseno. No se pisan sin preguntar.
+        resp = QMessageBox.question(
+            self.iface.mainWindow(), u"qml2lyr",
+            u"El estilo es por reglas y sale un .lyr por regla. Ya existen:"
+            u"\n\n%s\n\n¿Sustituirlos?"
+            % u"\n".join(os.path.basename(r) for r in existentes),
+            boton_mensaje("Yes") | boton_mensaje("No"))
+        if resp != boton_mensaje("Yes"):
+            return None
+        return self._convertir(py27, emisor, tmp_qml, ruta_dato, salida,
+                               nombre, defquery, servicio, sobrescribir=True)
 
     # -------------------------------------------------------- proyecto a mxd
     def exportar_mxd(self):
@@ -219,6 +244,7 @@ class Qml2LyrPlugin(object):
 
         try:
             py27, emisor = rutas.resolver()
+            plantilla = rutas.plantilla_mxd()
         except rutas.RutaNoValida as e:
             self._error(u"qml2lyr no está listo", str(e))
             return
@@ -231,6 +257,16 @@ class Qml2LyrPlugin(object):
             return
         if not salida.lower().endswith(u".mxd"):
             salida += u".mxd"
+        if self._mxd_fallido.es(salida):
+            # Reintento sobre el .mxd que dejo una exportacion fallida y que
+            # nadie ha tocado: se sustituye (el dialogo ya lo pregunto).
+            try:
+                os.remove(salida)
+            except OSError as e:
+                self._error(u"qml2lyr", u"No se puede sustituir %s.\n\nSi "
+                            u"está abierto en ArcMap, ciérralo.\n\n%s"
+                            % (salida, e))
+                return
         if os.path.exists(salida):
             # El dialogo ya pregunto si sobrescribir, pero el motor no
             # sobrescribe a proposito (un .mxd a mano no se pisa): se dice
@@ -242,7 +278,6 @@ class Qml2LyrPlugin(object):
 
         remap = rutas.reglas_remap()
         agrupar = rutas.agrupar_wms()
-        plantilla = rutas.plantilla_mxd()
         self._tarea = TareaMxd(py27, emisor, qgz, salida, plantilla, remap,
                                agrupar,
                                self._fin_mxd)
@@ -257,6 +292,7 @@ class Qml2LyrPlugin(object):
         if error:
             self._error(u"Error al exportar a .mxd", error)
             return
+        self._mxd_fallido.anotar(data)
         titulo, texto, ok = resumen_mxd(data)
         self.iface.messageBar().pushMessage(
             MENU, titulo, level=nivel_mensaje("Success" if ok else "Critical"),
