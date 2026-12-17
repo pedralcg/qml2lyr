@@ -26,6 +26,11 @@ URL_WMTS = "http://127.0.0.1:%d/wmts" % PUERTO
 HOJAS = [("parcelas", "Parcelas catastrales"), ("masas", "Masas"),
          ("textos", "Textos")]
 
+#: Una hoja con tilde en el NOMBRE, fuera del grupo (R-15). La tilde se pone en
+#: los bytes ya codificados (este modulo lo leen py2 y py3). Como entidad XML
+#: (`L&#237;mites`) no vale: ArcMap 10.5 corta ahi el nombre y lee «L».
+HOJA_TILDE = ("L@mites", "Limites municipales")
+
 _CAPA = """<Layer queryable="0"><Name>%s</Name><Title>%s</Title>
 <CRS>EPSG:25830</CRS>
 <EX_GeographicBoundingBox><westBoundLongitude>-2</westBoundLongitude>
@@ -54,10 +59,13 @@ CAPABILITIES = ("""<?xml version="1.0" encoding="UTF-8"?>
 <Layer><Name>catastro</Name><Title>Cartografia catastral</Title>
 %(hojas)s
 </Layer>
+%(tilde)s
 </Layer>
 </Capability>
 </WMS_Capabilities>
-""" % {"url": URL, "hojas": "\n".join(_CAPA % h for h in HOJAS)}).encode("utf-8")
+""" % {"url": URL, "hojas": "\n".join(_CAPA % h for h in HOJAS),
+       "tilde": _CAPA % HOJA_TILDE}).encode("utf-8").replace(
+           b"L@mites", b"L\xc3\xadmites")
 
 # WMTS con dos matrices de teselas. La de 4326 va PRIMERO a proposito: al
 # conectar, ArcObjects se queda con la primera aunque se le pida otra (medido

@@ -37,7 +37,13 @@ from modelo import (Contorno, SimboloRelleno, SimboloLinea, SimboloMarcador,
                     SimbologiaNoSoportada)
 
 try:
-    from urllib import unquote as _unquote  # py2.7 (el motor)
+    from urllib import unquote as _unquote_bytes  # py2.7 (el motor)
+
+    def _unquote(texto):
+        """Como el de py3: los %XX son bytes UTF-8. El de py2 sobre unicode
+        los toma por latin-1 («Límites» -> «LÃ\xadmites», R-15)."""
+        return _unquote_bytes(texto.encode("utf-8")).decode("utf-8",
+                                                            "replace")
 except ImportError:
     from urllib.parse import unquote as _unquote  # py3
 

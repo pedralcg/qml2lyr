@@ -90,6 +90,8 @@ El `.lyr` necesita un dato que arcpy pueda abrir por ruta:
   opacidad y las escalas. No viajan: el **orden** de `layers=` (ArcMap pinta en
   el orden del servicio), los **estilos** WMS (se avisa) ni las credenciales (se
   avisa). Convertir **necesita red**: la conexión lee el `GetCapabilities`.
+  Los nombres con tilde (`Límites`) funcionan desde la v0.8.0: hasta la v0.7.0
+  la subcapa no se encontraba y la capa fallaba.
   Una subcapa que el servicio ya no ofrece se avisa; si no queda ninguna, la
   capa falla.
 - **WMTS** (desde 2026-09-25): sale un `.lyr` con un

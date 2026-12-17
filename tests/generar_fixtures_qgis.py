@@ -1183,6 +1183,33 @@ def qgz_batch_wms():
         servidor.shutdown()
 
 
+def qgz_wms_tilde():
+    """Una capa WMS cuyo NOMBRE lleva tilde («Límites»). Hasta la v0.7.0 el
+    parser lo leia mal en py2 y el .lyr salia sin ella (R-15)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import wms_local
+    servidor = wms_local.arrancar()
+    try:
+        proyecto = QgsProject.instance()
+        proyecto.clear()
+        capa = QgsRasterLayer(
+            "crs=EPSG:25830&format=image/png&layers=L%C3%ADmites&styles&url="
+            + wms_local.URL, "WMS con tilde", "wms")
+        if not capa.isValid():
+            sys.exit("capa WMS no valida: %s" % capa.error().summary())
+        proyecto.addMapLayer(capa)
+        metadatos = proyecto.metadata()
+        metadatos.setAuthor("qml2lyr tests")
+        proyecto.setMetadata(metadatos)
+        salida = os.path.join(DIR_FIX, "wms_tilde.qgz")
+        if not proyecto.write(salida):
+            sys.exit("QgsProject.write fallo: %s" % proyecto.error())
+        print("escrito", salida, capa.source())
+        proyecto.clear()
+    finally:
+        servidor.shutdown()
+
+
 def qgz_proyecto_mxd():
     """Proyecto para el modo --mxd: grupos anidados, capas apagadas, una capa
     que no convierte (flecha), un grupo que se queda vacio y un raster RGB.
@@ -1860,6 +1887,7 @@ GENERADORES = {
     "batch_remap": qgz_batch_remap,
     "nombres_mayusculas": qgz_nombres_mayusculas,
     "batch_wms": qgz_batch_wms,
+    "wms_tilde": qgz_wms_tilde,
     "proyecto_mxd": qgz_proyecto_mxd,
     "mxd_wms": qgz_mxd_wms,
     "mxd_regla_fallida": qgz_mxd_regla_fallida,

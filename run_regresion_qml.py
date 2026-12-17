@@ -1951,6 +1951,29 @@ def _caso_batch_wms(fallos, salida, wms_local):
         fallos.append(u"no avisa de la subcapa que falta: %r" % avisos)
 
 
+QGZ_WMS_TILDE = os.path.join(RAIZ, "tests", "fixtures", "wms_tilde.qgz")
+
+
+def caso_wms_tilde(fallos):
+    """(R-15) Una subcapa WMS con tilde en el nombre se enciende. Hasta la
+    v0.7.0 el nombre llegaba roto y la capa fallaba."""
+    sys.path.insert(0, os.path.join(RAIZ, "tests"))
+    import wms_local
+    servidor = wms_local.arrancar()
+    try:
+        rc, out, err = _lanzar([u"--batch", QGZ_WMS_TILDE,
+                                os.path.join(DIR_OUT, u"wms_tilde")])
+        capa = ((_json_estricto(out, fallos) or {}).get("capas") or [{}])[0]
+        if not capa.get("ok"):
+            fallos.append(u"no salio: %r" % capa)
+            return
+        _igual(fallos, (lyr_dump.dump_lyr(capa["salida"]).get("wms")
+                        or {}).get("encendidas"), [u"L\xedmites"],
+               u"subcapa encendida")
+    finally:
+        servidor.shutdown()
+
+
 QGZ_XYZ = os.path.join(RAIZ, "tests", "fixtures", "xyz_wmts.qgz")
 
 
@@ -2853,6 +2876,7 @@ CASOS = [
     ("batch_remap", caso_batch_remap),
     ("nombres_mayusculas", caso_nombres_mayusculas),
     ("batch_wms", caso_batch_wms),
+    ("wms_tilde", caso_wms_tilde),
     ("xyz_que_es_wmts", caso_xyz_que_es_wmts),
     ("modo_mxd", caso_modo_mxd),
     ("mxd_regla_fallida", caso_mxd_regla_fallida),

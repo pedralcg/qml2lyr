@@ -801,6 +801,19 @@ def test_postgis_sin_contrasena(fallos):
         _igual(fallos, limpia(texto), esperado, u"sin credenciales")
 
 
+def test_wms_tilde(fallos):
+    """(R-15) QGIS 3.44.15: el nombre de una subcapa WMS con tilde. En py2
+    `unquote` sobre unicode daba «LÃ\xadmites» y ArcMap no la encontraba."""
+    raiz = parser_qgis._raiz_qgs(os.path.join(RAIZ, "tests", "fixtures",
+                                              "wms_tilde.qgz"))
+    capa = parser_qgis.parse_maplayer(next(raiz.iter("maplayer")))[0]
+    _igual(fallos, capa.servicio.capas, [u"L\xedmites"], u"layers=")
+    _igual(fallos, dict(parser_qgis._parametros_uri(
+        u"a=L%C3%ADm&b=L\xedm&c=L%EDm&d=%41")),
+        {u"a": u"L\xedm", u"b": u"L\xedm", u"c": u"L\ufffdm", u"d": u"A"},
+        u"con %XX, sin %XX, con un %XX que no es UTF-8 y ASCII")
+
+
 #: Lo que debe decir el aviso de cada perdida (R-18).
 PERDIDAS = {
     "perdidas_vectorial.qml": (
