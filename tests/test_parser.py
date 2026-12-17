@@ -900,6 +900,10 @@ def test_extremos_uniones(fallos):
         _igual(fallos, (s.extremo, s.union), esperado, nombre)
     borde = _qml("extremos_poligono.qml")[0].renderer.simbolo.contorno
     _igual(fallos, borde.union, u"miter", u"borde de poligono")
+    # Un borde es cerrado: con la union redonda ya es la linea de ArcMap.
+    borde = _qml("extremos_poligono_redondo.qml")[0].renderer.simbolo.contorno
+    _igual(fallos, (borde.extremo, borde.union), (None, None),
+           u"borde de poligono redondo")
 
 
 def test_ajuste_color_raster(fallos):

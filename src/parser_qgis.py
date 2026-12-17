@@ -321,8 +321,12 @@ def _extremos(linea, opts, clave_extremo):
     QGIS pone por defecto (square/bevel: estaria en casi todos los estilos, y
     la diferencia es la esquina), si es fina (no se nota) o si es discontinua
     (la cartografica de ArcMap necesitaria su propio patron)."""
-    extremo = opts.get(clave_extremo) or "square"
     union = opts.get("joinstyle") or "bevel"
+    if clave_extremo is None:
+        # Contorno: es cerrado y no tiene extremos, solo cuenta la union.
+        extremo = "round" if union == "round" else "square"
+    else:
+        extremo = opts.get(clave_extremo) or "square"
     if linea.style != "solid" or linea.width_pt < _ANCHO_PT_EXTREMOS \
             or (extremo, union) in (("square", "bevel"), ("round", "round")):
         return linea
@@ -410,7 +414,6 @@ def _contorno_desde_opts(opts, avisos, prefijo="outline"):
         opts.get(prefijo + "_width", "0.26"),
         opts.get(prefijo + "_width_unit", "MM"), prefijo + "_width", avisos))
     _avisar_trazo_grueso(estilo, ancho, u"contorno", avisos)
-    # Un contorno es cerrado: no tiene extremos, solo uniones.
     return _extremos(Contorno(rgb=rgb, width_pt=ancho, style=estilo), opts,
                      None)
 

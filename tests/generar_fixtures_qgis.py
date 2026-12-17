@@ -1742,7 +1742,7 @@ def qml_niveles_simbolo():
 def qml_extremos_uniones():
     """Linea de 5 mm con extremo plano y union en inglete, la misma redonda
     (lo que ya hace ArcMap), la plana de 0,3 mm (no se nota) y un poligono con
-    el borde de 2 mm en inglete."""
+    el borde de 2 mm en inglete y otro redondo."""
     capa = _vectorial("cruces.shp", "Cruces")
     for nombre, ancho, extremo, union in (
             ("plano", 5, Qt.FlatCap, Qt.MiterJoin),
@@ -1754,10 +1754,12 @@ def qml_extremos_uniones():
         capa.renderer().setSymbol(QgsLineSymbol([sl]))
         _guardar_qml(capa, "extremos_%s.qml" % nombre)
     zonas = _vectorial("poligonos.shp", "Zonas")
-    simbolo = _relleno("#ffffcc", 2)
-    simbolo.symbolLayer(0).setPenJoinStyle(Qt.MiterJoin)
-    zonas.renderer().setSymbol(simbolo)
-    _guardar_qml(zonas, "extremos_poligono.qml")
+    for nombre, union in (("poligono", Qt.MiterJoin),
+                          ("poligono_redondo", Qt.RoundJoin)):
+        simbolo = _relleno("#ffffcc", 2)
+        simbolo.symbolLayer(0).setPenJoinStyle(union)
+        zonas.renderer().setSymbol(simbolo)
+        _guardar_qml(zonas, "extremos_%s.qml" % nombre)
 
 
 def qml_perdidas_vectorial():

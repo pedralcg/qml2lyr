@@ -2620,7 +2620,8 @@ def caso_extremos_uniones(fallos):
             (u"plano", SHP_CRUCES, (u"CartographicLine", 0, 0)),
             (u"redondo", SHP_CRUCES, (u"SimpleLine", None, None)),
             (u"plano_fino", SHP_CRUCES, (u"SimpleLine", None, None)),
-            (u"poligono", SHP_POLIGONOS, (u"CartographicLine", 2, 0))):
+            (u"poligono", SHP_POLIGONOS, (u"CartographicLine", 2, 0)),
+            (u"poligono_redondo", SHP_POLIGONOS, (u"SimpleLine", None, None))):
         lyr = _salida(u"extremos_%s.lyr" % nombre)
         _lanzar([os.path.join(DIR_QML, "extremos_%s.qml" % nombre), dato, lyr])
         s = lyr_dump.dump_lyr(lyr)["renderer"]["simbolo"]
