@@ -249,6 +249,10 @@ es un WMTS contra la URL base.
   nulo, para un valor fuera de ellos. ArcMap no lo dibuja (render).
 - **El origen de una capa PostGIS lleva la contraseña**, y puede contener `|`:
   no partirlo ni citarlo en un mensaje. `_exigir_proveedor` la rechaza antes.
+- **Los errores de arcpy llegan en bytes UTF-8**, y `_u` prueba antes cp1252, que
+  los acepta y deja «FallÃ³»: los errores, por `_texto_error`.
+- **ArcMap corta el nombre de una subcapa WMS en una entidad XML numérica**
+  (`L&#237;mites` → «L»; medido 2026-12-17). Con la tilde en UTF-8, bien.
 - **`tempfile.gettempdir()` da bytes en py2.7**: pasarlo por `_u` antes de
   juntarlo con un nombre unicode, o revienta con un `%TEMP%` con tilde.
 - **Solo ArcGIS 10.5** (decisión de Pedro, 2026-12-13): `_comprobar_version`

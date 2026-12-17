@@ -273,7 +273,8 @@ def _borrar_salida_previa(argv):
     if argv and argv[0] == u"--args-json":
         f = open(argv[1], "rb")
         try:
-            salidas.append(json.loads(f.read().decode("utf-8")).get("salida"))
+            salidas.append(json.loads(
+                f.read().decode("utf-8-sig")).get("salida"))
         finally:
             f.close()
     for salida in salidas:
@@ -2705,6 +2706,42 @@ def caso_mxd_verificacion_fallida(fallos):
            (u"SalidaExiste", False), u"el .mxd de otro no es de esta pasada")
 
 
+def caso_menores_r23(fallos):
+    """(R-23) Errores de arcpy sin mojibake, nombre en un .qml por reglas sin
+    etiqueta, --mxd con una salida que no es .mxd y args-json con BOM."""
+    shp = os.path.join(DIR_QML, "poligono_simple.qml")
+    rc, out, err = _lanzar([shp, os.path.join(DIR_DATOS, u"Vías.shp"),
+                            _salida(u"r23.lyr")])
+    error = (((_json_estricto(out, fallos) or {}).get("capas") or [{}])[0]
+             .get("error") or u"")
+    if u"Vías.shp" not in error or u"Ã" in error:
+        fallos.append(u"error de arcpy con mojibake: %s" % error)
+
+    args = _escribir_args("args_r23.json", {
+        u"qml": os.path.join(DIR_QML, "reglas_sin_etiqueta.qml"),
+        u"dato": SHP_POLIGONOS, u"salida": _salida(u"r23.lyr"),
+        u"nombre": u"Zonas"})
+    con_bom = b"\xef\xbb\xbf" + open(args, "rb").read()
+    open(args, "wb").write(con_bom)
+    rc, out, err = _lanzar([u"--args-json", args])
+    datos = _json_estricto(out, fallos) or {}
+    _igual(fallos, [(c.get("nombre"), os.path.basename(c.get("salida") or u""))
+                    for c in datos.get("capas") or []],
+           [(u"Zonas", u"r23_Zonas.lyr"), (u"Tipo B", u"r23_Tipo_B.lyr")],
+           u"reglas sin etiqueta, args con BOM (%s)" % datos.get("error"))
+
+    carpeta = os.path.join(DIR_OUT, u"r23")
+    for salida in (os.path.join(carpeta, u"sin_extension"),
+                   os.path.join(carpeta, u"otra.lyr")):
+        rc, out, err = _lanzar([u"--mxd", QGZ_MAYUSCULAS, salida])
+        datos = _json_estricto(out, fallos) or {}
+        if rc != 2 or u".mxd" not in (datos.get("error") or u"") \
+                or os.path.basename(salida) not in datos["error"]:
+            fallos.append(u"salida no .mxd: %s %s" % (rc, datos.get("error")))
+    _igual(fallos, os.path.isdir(carpeta), False,
+           u"no convierte nada antes de mirar la salida")
+
+
 def caso_reglas_no_pisa(fallos):
     """(R-22) Con `sobrescribir: false`, un estilo por reglas no pisa los
     `X_<regla>.lyr` que ya existen: los lista y no convierte nada. El dialogo
@@ -2894,6 +2931,7 @@ CASOS = [
     ("extremos_uniones", caso_extremos_uniones),
     ("raster_ajuste_color", caso_raster_ajuste_color),
     ("mxd_verificacion_fallida", caso_mxd_verificacion_fallida),
+    ("menores_r23", caso_menores_r23),
     ("reglas_no_pisa", caso_reglas_no_pisa),
     ("version_arcgis", caso_version_arcgis),
     ("parser_sin_arcobjects", caso_parser_sin_arcobjects),

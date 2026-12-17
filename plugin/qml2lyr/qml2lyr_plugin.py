@@ -19,9 +19,7 @@ que corre en una QgsTask y QGIS no se congela.
 """
 
 import os
-import re
 import tempfile
-import unicodedata
 
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtCore import QSettings
@@ -32,7 +30,7 @@ from .compat_qt import (boton_mensaje, cursor_espera, nivel_mensaje,
                         tarea_sin_flags, tipos_capa)
 from .emisor_runner import ejecutar_mxd, ejecutar_qml, EmisorError
 from .informe import MxdFallido, resumen_mxd
-from .datos import dato_existe, resolver_dato
+from .datos import dato_existe, nombre_fichero, resolver_dato
 from . import rutas
 from .settings_dialog import SettingsDialog
 
@@ -133,7 +131,7 @@ class Qml2LyrPlugin(object):
 
         s = QSettings()
         nombre = layer.name()
-        sugerido = self._nombre_fichero(nombre) + u".lyr"
+        sugerido = nombre_fichero(nombre) + u".lyr"
         # En un .gpkg, dirname(ruta_dato) es el propio .gpkg y no una carpeta:
         # el dialogo tiene que abrirse en la carpeta que lo contiene. Una capa
         # de servicio no tiene carpeta: la del proyecto.
@@ -364,15 +362,6 @@ class Qml2LyrPlugin(object):
 
     def _error(self, titulo, texto):
         QMessageBox.critical(self.iface.mainWindow(), titulo, texto)
-
-    @staticmethod
-    def _nombre_fichero(nombre):
-        # Mismo saneado que emisor._nombre_fichero (otro runtime): las tildes
-        # se transliteran antes ("Vias", no "V_as").
-        plano = "".join(c for c in unicodedata.normalize("NFKD", nombre or "capa")
-                        if not unicodedata.combining(c))
-        limpio = re.sub(r"[^0-9A-Za-z._-]+", "_", plano).strip("_")
-        return limpio or "capa"
 
 
 class TareaMxd(QgsTask):

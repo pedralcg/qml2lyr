@@ -70,6 +70,24 @@ def test_punto_dice_que_hacer(fallos):
             fallos.append("el error del punto no dice %r: %r" % (esperado, error))
 
 
+#: Nombre de capa -> nombre de fichero (R-23: los reservados de Windows).
+NOMBRES = [
+    (u"V\xedas pecuarias", u"Vias_pecuarias"), (u"", u"capa"), (None, u"capa"),
+    (u"\u03a9", u"capa"), (u"a/b: c", u"a_b_c"), (u"Contorno", u"Contorno"),
+    (u"CON", u"_CON"), (u"nul", u"_nul"), (u"Com1", u"_Com1"),
+    (u"LPT9.v2", u"_LPT9.v2"), (u"COM10", u"COM10"), (u"aux 1", u"aux_1"),
+]
+
+
+def test_nombre_fichero(fallos):
+    for nombre, esperado in NOMBRES:
+        for quien, funcion in (("plugin", datos.nombre_fichero),
+                               ("motor", parser_qgis.nombre_fichero)):
+            if funcion(nombre) != esperado:
+                fallos.append("%s %r -> %r, esperado %r" % (
+                    quien, nombre, funcion(nombre), esperado))
+
+
 def test_dato_existe(fallos):
     with tempfile.TemporaryDirectory() as d:
         gpkg = os.path.join(d, u"x.gpkg")
@@ -86,7 +104,8 @@ def test_dato_existe(fallos):
 
 if __name__ == "__main__":
     fallos = []
-    pruebas = [test_resolver, test_punto_dice_que_hacer, test_dato_existe]
+    pruebas = [test_resolver, test_punto_dice_que_hacer, test_dato_existe,
+               test_nombre_fichero]
     for t in pruebas:
         t(fallos)
     for f in fallos:

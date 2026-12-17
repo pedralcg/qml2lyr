@@ -19,6 +19,7 @@ Nota de nombre: NO llamarlo parser.py — colisiona con el modulo stdlib
 import base64
 import os
 import re
+import unicodedata
 import struct
 import zipfile
 import xml.etree.ElementTree as ET
@@ -2139,6 +2140,24 @@ def ruta_dataset(ruta, layername=None, layerid=None):
     return ruta
 
 
+#: Nombres que Windows reserva para dispositivos, con o sin extension.
+_RE_RESERVADO = re.compile(
+    u"(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\.|$)")
+
+
+def nombre_fichero(nombre):
+    """Nombre de capa -> nombre de fichero seguro.
+
+    Las tildes se transliteran antes de sanear ("Vias", no "V_as") y un nombre
+    reservado de Windows lleva un `_` delante: `CON.lyr` no se puede crear.
+    Gemela de `nombre_fichero` del plugin (`datos.py`): cambiar las dos.
+    """
+    plano = u"".join(c for c in unicodedata.normalize("NFKD", nombre or u"capa")
+                     if not unicodedata.combining(c))
+    limpio = re.sub(u"[^0-9A-Za-z._-]+", u"_", plano).strip(u"_") or u"capa"
+    return u"_" + limpio if _RE_RESERVADO.match(limpio) else limpio
+
+
 def _prefijo_ruta(texto):
     """Prefijo de ruta normalizado: barras de Windows y sin separador final.
     `Z:`, `Z:\\` y `Z:/` quedan igual (`Z:`)."""
@@ -2533,7 +2552,7 @@ def _capas_desde_estilo(elem, nombre, avisos):
             u"<pipe/rasterrenderer>)" % (nombre or u"sin nombre"))
 
     if rend_elem.get("type") == "RuleRenderer":
-        capas = _capas_desde_reglas(rend_elem, nombre or u"sin_nombre", avisos)
+        capas = _capas_desde_reglas(rend_elem, nombre, avisos)
     else:
         capas = [CapaEstilo(nombre=nombre,
                             renderer=_renderer_desde_elem(rend_elem, avisos),

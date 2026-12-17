@@ -9,6 +9,7 @@ Sin imports de QGIS a proposito: asi lo prueba el CI en Python puro
 
 import os
 import re
+import unicodedata
 
 #: Conexiones a base de datos que OGR abre como si fueran una ruta.
 _RE_BASE_DE_DATOS = re.compile(u"(?i)^(PG|MySQL|MSSQL|OCI|ODBC|MongoDB):")
@@ -65,6 +66,24 @@ def resolver_dato(source):
             u"shapefile, ráster de fichero y GeoPackage. Expórtala a "
             u"shapefile." % (layername, ruta))
     return ruta, None
+
+
+#: Nombres que Windows reserva para dispositivos, con o sin extension.
+_RE_RESERVADO = re.compile(
+    u"(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\.|$)")
+
+
+def nombre_fichero(nombre):
+    """Nombre de capa -> nombre de fichero seguro.
+
+    Las tildes se transliteran antes de sanear ("Vias", no "V_as") y un nombre
+    reservado de Windows lleva un `_` delante: `CON.lyr` no se puede crear.
+    Gemela de `parser_qgis.nombre_fichero` (el motor): cambiar las dos.
+    """
+    plano = u"".join(c for c in unicodedata.normalize("NFKD", nombre or u"capa")
+                     if not unicodedata.combining(c))
+    limpio = re.sub(u"[^0-9A-Za-z._-]+", u"_", plano).strip(u"_") or u"capa"
+    return u"_" + limpio if _RE_RESERVADO.match(limpio) else limpio
 
 
 def dato_existe(ruta):

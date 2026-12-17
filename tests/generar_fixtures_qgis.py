@@ -1183,6 +1183,19 @@ def qgz_batch_wms():
         servidor.shutdown()
 
 
+def qml_reglas_sin_etiqueta():
+    """Dos reglas, una SIN etiqueta: su .lyr se llama como la capa. Hasta la
+    v0.7.0 salia `<base>_sin_nombre.lyr`, con ese nombre en ArcMap (R-23)."""
+    capa = _vectorial("poligonos.shp", "Zonas")
+    raiz = QgsRuleBasedRenderer.Rule(None)
+    for filtro, etiqueta, color in (("\"TIPO\" = 'A'", "", "#e41a1c"),
+                                    ("\"TIPO\" = 'B'", "Tipo B", "#377eb8")):
+        raiz.appendChild(QgsRuleBasedRenderer.Rule(
+            _relleno(color, 0.26), 0, 0, filtro, etiqueta))
+    capa.setRenderer(QgsRuleBasedRenderer(raiz))
+    _guardar_qml(capa, "reglas_sin_etiqueta.qml")
+
+
 def qgz_wms_tilde():
     """Una capa WMS cuyo NOMBRE lleva tilde («Límites»). Hasta la v0.7.0 el
     parser lo leia mal en py2 y el .lyr salia sin ella (R-15)."""
@@ -1888,6 +1901,7 @@ GENERADORES = {
     "nombres_mayusculas": qgz_nombres_mayusculas,
     "batch_wms": qgz_batch_wms,
     "wms_tilde": qgz_wms_tilde,
+    "reglas_sin_etiqueta": qml_reglas_sin_etiqueta,
     "proyecto_mxd": qgz_proyecto_mxd,
     "mxd_wms": qgz_mxd_wms,
     "mxd_regla_fallida": qgz_mxd_regla_fallida,

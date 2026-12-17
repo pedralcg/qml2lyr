@@ -21,7 +21,6 @@ import contextlib
 import hashlib
 import json
 import re as _re
-import unicodedata
 
 from modelo import (SimboloRelleno, SimboloLinea, SimboloMarcador,
                     SimboloMarcadorCaracter, SimboloTramado, SimboloImagen, SimboloMultiCapa,
@@ -1379,22 +1378,23 @@ def _texto_error(e):
     try:
         return _u(unicode(e))
     except UnicodeDecodeError:
-        # Mensaje de COM/arcpy en cp1252: `unicode(e)` intenta ascii y falla.
-        return _u(str(e))
+        # Mensaje en bytes: `unicode(e)` intenta ascii y falla. arcpy los da
+        # en UTF-8 (medido 2026-12-17), y `_u` prueba antes cp1252, que los
+        # acepta y los deja «FallÃ³» (R-23). Al reves no hay confusion: un
+        # cp1252 con tildes no es UTF-8 valido.
+        texto = str(e)
+        try:
+            return texto.decode("utf-8")
+        except UnicodeDecodeError:
+            return _u(texto)
     except Exception:
         return _u(repr(e))
 
 
 def _nombre_fichero(nombre):
-    """Nombre de capa -> nombre de fichero seguro (sin caracteres problematicos).
-
-    Las tildes se transliteran antes de sanear ("Vias", no "V_as"). El plugin
-    tiene la misma funcion (otro runtime): cambiar las dos a la vez.
-    """
-    plano = u"".join(c for c in unicodedata.normalize(u"NFKD", _u(nombre) or u"capa")
-                     if not unicodedata.combining(c))
-    limpio = _re.sub(u"[^0-9A-Za-z._-]+", u"_", plano).strip(u"_")
-    return limpio or u"capa"
+    """Nombre de capa -> nombre de fichero seguro."""
+    import parser_qgis
+    return parser_qgis.nombre_fichero(_u(nombre))
 
 
 def _nombre_unico(etiqueta, usados):
@@ -1989,6 +1989,13 @@ def _montar_mxd(ruta_qgz, ruta_mxd, plantilla, remap, dir_tmp, agrupar_wms):
                                              u", ".join(AGRUPAR_WMS)),
                           "tipo_error": "ValueError"})
         return resultado
+    if os.path.splitext(ruta_mxd)[1].lower() != u".mxd":
+        # arcpy lo rechaza al guardar, tras convertirlo todo y hablando de
+        # permisos y espacio en disco (R-23).
+        resultado.update({"error": u"la salida tiene que acabar en .mxd: %s"
+                                   % ruta_mxd,
+                          "tipo_error": "SalidaNoValida"})
+        return resultado
     if os.path.exists(ruta_mxd):
         resultado.update({"error": u"%s ya existe: el modo --mxd no "
                                    u"sobrescribe" % ruta_mxd,
@@ -2342,7 +2349,8 @@ def _leer_args_json(ruta):
     """
     f = open(ruta, "rb")
     try:
-        datos = json.loads(f.read().decode("utf-8"))
+        # utf-8-sig: el Bloc de notas y PowerShell anteponen un BOM.
+        datos = json.loads(f.read().decode("utf-8-sig"))
     finally:
         f.close()
     if not isinstance(datos, dict):
