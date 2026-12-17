@@ -801,6 +801,81 @@ def test_postgis_sin_contrasena(fallos):
         _igual(fallos, limpia(texto), esperado, u"sin credenciales")
 
 
+#: Lo que debe decir el aviso de cada perdida (R-18).
+PERDIDAS = {
+    "perdidas_vectorial.qml": (
+        u"fusion de la capa (Multiplicar)", u"fusion de las entidades (Oscurecer)",
+        u"orden de dibujado por campo (TIPO)", u"escala de referencia 1:25000",
+        u"efectos de QGIS", u"dropShadow", u"outerGlow", u"diagramas"),
+    "marcador_borde_discontinuo.qml": (u"borde 'dash'",),
+    "raster_ajuste_rgb.qml": (u"brillo", ),
+    "raster_ajuste_saturacion.qml": (u"saturacion",),
+    "niveles_simbolo_reglas.qml": (u"niveles de simbolo",),
+}
+
+
+def test_perdidas_avisadas(fallos):
+    """(R-18) QGIS 3.44.15: lo que ArcMap no puede reproducir se avisa, y un
+    estilo con todo en su valor neutro no se llena de avisos."""
+    for nombre, trozos in sorted(PERDIDAS.items()):
+        avisos = u" | ".join(a for c in _qml(nombre) for a in c.avisos)
+        for trozo in trozos:
+            if trozo not in avisos:
+                fallos.append(u"%s: ningun aviso dice '%s': %s"
+                              % (nombre, trozo, avisos))
+    for nombre in ("efecto_neutro.qml", "extremos_redondo.qml",
+                   "extremos_plano.qml", "extremos_plano_fino.qml",
+                   "extremos_poligono.qml", "niveles_simbolo.qml",
+                   "niveles_simbolo_unico.qml", "raster_ajuste_paletted.qml",
+                   "raster_ajuste_discreto.qml",
+                   "raster_ajuste_interpolado.qml", "raster_ajuste_gris.qml",
+                   "linea_dash_dot.qml", "graduado_shp.qml"):
+        avisos = [a for c in _qml(nombre) for a in c.avisos]
+        if avisos:
+            fallos.append(u"%s: no deberia avisar de nada: %s"
+                          % (nombre, u" | ".join(avisos)))
+
+
+def test_niveles_simbolo(fallos):
+    """(R-18) Con niveles, cada symbol-layer lleva su puesto en el orden de
+    QGIS: primero la pasada, luego la categoria, luego la symbol-layer."""
+    capa = _qml("niveles_simbolo.qml")[0]
+    _igual(fallos, [[h.nivel for h in c.simbolo.capas]
+                    for c in capa.renderer.clases], [[0, 2], [1, 3]],
+           u"niveles de B y A (borde, centro)")
+    _igual(fallos, capa.niveles, True, u"la capa usa niveles")
+    _igual(fallos, _qml("linea_multicapa.qml")[0].niveles, False,
+           u"sin symbollevels no hay niveles")
+
+
+def test_extremos_uniones(fallos):
+    """(R-18) Extremo y union, solo si se notan (2 pt) y ArcMap no los pinta
+    ya asi: su linea simple es redonda."""
+    for nombre, esperado in (("plano", (u"flat", u"miter")),
+                             ("redondo", (None, None)),
+                             ("plano_fino", (None, None))):
+        s = _qml("extremos_%s.qml" % nombre)[0].renderer.simbolo
+        _igual(fallos, (s.extremo, s.union), esperado, nombre)
+    borde = _qml("extremos_poligono.qml")[0].renderer.simbolo.contorno
+    _igual(fallos, borde.union, u"miter", u"borde de poligono")
+
+
+def test_ajuste_color_raster(fallos):
+    """(R-18) Brillo, contraste, gamma e invertir pasan a los colores; el de
+    NoData, tambien ajustado, viaja aparte. Esperado: render de QGIS."""
+    capa = _qml("raster_ajuste_paletted.qml")[0]
+    _igual(fallos, [c.simbolo.rgb for c in capa.renderer.clases][:3],
+           [(0xff, 0x42, 0x44), (0x5f, 0xa6, 0xe0), (0x75, 0xd7, 0x72)],
+           u"paletted con brillo")
+    _igual(fallos, capa.renderer.color_nodata, (0xff, 0x28, 0xff), u"NoData")
+    capa = _qml("raster_ajuste_discreto.qml")[0]
+    _igual(fallos, [c.simbolo.rgb for c in capa.renderer.clases],
+           [(0xf9, 0x3c, 0xff), (0x05, 0x27, 0xff), (0x05, 0xff, 0xff)],
+           u"discreto con contraste e invertido")
+    _igual(fallos, _qml("raster_paleta_alfa0.qml")[0].renderer.color_nodata,
+           None, u"sin color de NoData")
+
+
 TESTS = [(n, f) for n, f in sorted(globals().items())
          if n.startswith("test_") and callable(f)]
 

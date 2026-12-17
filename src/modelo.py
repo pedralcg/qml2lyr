@@ -19,12 +19,24 @@ class _Simbolo(object):
     la pasa a la transparencia de CAPA cuando es la misma en todas las clases
     visibles (`parser_qgis._opacidad_de_simbolos`) y avisa si no. El emisor
     no la lee.
+
+    `pasada` es el `pass` de la symbol-layer de QGIS, y `nivel`, su puesto en
+    el orden de dibujado si la capa usa niveles de simbolo
+    (`parser_qgis._niveles_de_simbolo`); None = sin niveles.
     """
     opacidad = 1.0
+    pasada = 0
+    nivel = None
 
 
 class Contorno(object):
     """Contorno de un relleno o linea suelta."""
+
+    #: Extremo ("flat" | "square" | "round") y union ("miter" | "bevel" |
+    #: "round") si hay que reproducirlos; None = la linea simple de ArcMap, que
+    #: es redonda (`parser_qgis._extremos`).
+    extremo = None
+    union = None
 
     def __init__(self, rgb=None, width_pt=0.0, style="solid"):
         # rgb: tupla (r, g, b) o None si el contorno es nulo (style "no")
@@ -46,7 +58,11 @@ class SimboloRelleno(_Simbolo):
 
 
 class SimboloLinea(_Simbolo):
-    """SimpleLine de QGIS -> SimpleLineSymbol de ArcMap."""
+    """SimpleLine de QGIS -> SimpleLineSymbol de ArcMap, o
+    CartographicLineSymbol si lleva `extremo` y `union` (ver `Contorno`)."""
+
+    extremo = None
+    union = None
 
     def __init__(self, rgb=None, width_pt=0.0, style="solid"):
         # style: "solid" | "dash" | "dot" | "dash dot" | "dash dot dot" | "no"
@@ -251,6 +267,32 @@ class RendererGraduado(object):
         self.rangos = rangos  # ordenados ascendentemente
 
 
+class AjusteColor(object):
+    """Brillo, contraste, gamma e invertir de una capa raster de QGIS.
+
+    QGIS los aplica al color ya pintado de cada celda, asi que en un renderer
+    de una banda equivalen a cambiar los colores de las clases o de la rampa.
+    Medido el 2026-12-17 con un degradado de 256 grises en QGIS 3.44.15: la
+    formula da el mismo valor en los 256 para nueve combinaciones."""
+
+    def __init__(self, brillo=0, contraste=0, gamma=1.0, invertir=False):
+        self.brillo = brillo          # -255..255
+        self.contraste = contraste    # -100..100
+        self.gamma = gamma
+        self.invertir = invertir
+
+    def aplicar(self, rgb):
+        return tuple(self._canal(v) for v in rgb)
+
+    def _canal(self, v):
+        if self.brillo or self.contraste or self.gamma != 1.0:
+            factor = ((self.contraste + 100) / 100.0) ** 2
+            x = (((v / 255.0 - 0.5) * factor + 0.5) * 255 + self.brillo) / 255.0
+            x = x ** (1.0 / self.gamma) if x > 0 else 0.0
+            v = max(0, min(255, int(255 * x)))
+        return 255 - v if self.invertir else v
+
+
 class RendererRasterValoresUnicos(object):
     """paletted de QGIS -> RasterUniqueValueRenderer de ArcMap.
 
@@ -262,6 +304,8 @@ class RendererRasterValoresUnicos(object):
     #: Banda del raster que pinta (1 = la primera, como en QGIS). El parser
     #: la fija; el emisor apunta la capa a `<raster>\Band_N` si no es la 1.
     banda = 1
+    #: Color (r, g, b) de las celdas sin dato; None = transparentes.
+    color_nodata = None
 
     def __init__(self, campo, clases):
         self.campo = campo
@@ -293,6 +337,8 @@ class RendererRasterCortes(object):
     #: Banda del raster que pinta (1 = la primera, como en QGIS). El parser
     #: la fija; el emisor apunta la capa a `<raster>\Band_N` si no es la 1.
     banda = 1
+    #: Color (r, g, b) de las celdas sin dato; None = transparentes.
+    color_nodata = None
 
     def __init__(self, clases):
         self.clases = clases  # ClaseCorteRaster, ascendentes
@@ -327,6 +373,12 @@ class RendererRasterEstirado(object):
     #: Banda del raster que pinta (1 = la primera, como en QGIS). El parser
     #: la fija; el emisor apunta la capa a `<raster>\Band_N` si no es la 1.
     banda = 1
+    #: Color (r, g, b) de las celdas sin dato; None = transparentes.
+    color_nodata = None
+
+    #: AjusteColor, que no es lineal y no cabe en las paradas: se aplica al
+    #: construir la rampa. None = sin ajuste.
+    ajuste = None
 
     def __init__(self, minimo, maximo, paradas):
         self.minimo = minimo
@@ -341,6 +393,8 @@ class RendererRasterRGB(object):
     esa banda. `alfa`: banda alfa o None. `estirado`: None (valores tal cual,
     NoEnhancement) o una lista de (minimo, maximo) por banda (estirado lineal
     entre esos valores, StretchToMinimumMaximum)."""
+
+    color_nodata = None
 
     def __init__(self, bandas, alfa=None, estirado=None):
         self.bandas = bandas
@@ -369,6 +423,8 @@ class CapaEstilo(object):
         self.avisos = avisos if avisos is not None else []
         # Capa de servicio (WMS): ServicioWMS. Sin dato de fichero ni renderer.
         self.servicio = None
+        # Niveles de simbolo de QGIS: cada simbolo lleva su `nivel`.
+        self.niveles = False
         # Etiquetas: Etiquetado o None.
         self.etiquetado = None
 

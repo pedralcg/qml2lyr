@@ -235,11 +235,31 @@ def _linea_simple(rgb, width_pt, style):
     return ls
 
 
+# Extremo y union de QGIS -> esriLineCapStyle / esriLineJoinStyle (medido por
+# render el 2026-12-17: las nueve combinaciones se ven como en QGIS).
+_EXTREMOS_LINEA = {"flat": 0, "round": 1, "square": 2}
+_UNIONES_LINEA = {"miter": 0, "round": 1, "bevel": 2}
+
+
+def _linea(linea):
+    """SimboloLinea o Contorno -> ILineSymbol. La linea simple de ArcMap tiene
+    siempre extremos y uniones redondos: si el parser pide otros, va una
+    cartografica."""
+    D, _ = _mods()
+    if linea.extremo is None and linea.union is None:
+        return _qi_exig(_linea_simple(linea.rgb, linea.width_pt, linea.style),
+                        D.ILineSymbol)
+    cl = _nobj(D.CartographicLineSymbol, D.ICartographicLineSymbol)
+    cl.Color = _color(linea.rgb)
+    cl.Width = float(linea.width_pt)
+    cl.Cap = _enum(_EXTREMOS_LINEA, linea.extremo, u"extremo de linea")
+    cl.Join = _enum(_UNIONES_LINEA, linea.union, u"union de linea")
+    return _qi_exig(cl, D.ILineSymbol)
+
+
 def _contorno(contorno):
     """modelo.Contorno -> ILineSymbol para usar como borde."""
-    D, _ = _mods()
-    ls = _linea_simple(contorno.rgb, contorno.width_pt, contorno.style)
-    return _qi_exig(ls, D.ILineSymbol)
+    return _linea(contorno)
 
 
 def _volcar_imagen(imagen_bytes, formato):
@@ -287,7 +307,19 @@ def _simbolo_imagen(simbolo):
 
 
 def _simbolo(simbolo):
-    """Cualquier simbolo del modelo -> ISymbol de ArcObjects."""
+    """Cualquier simbolo del modelo -> ISymbol de ArcObjects, con su nivel si
+    la capa usa niveles de simbolo."""
+    D, _ = _mods()
+    nivel = simbolo.nivel
+    if any(c.nivel is not None for c in getattr(simbolo, "capas", ())):
+        nivel = -1  # multicapa: manda el nivel de cada una de sus capas
+    ao = _simbolo_sin_nivel(simbolo)
+    if nivel is not None:
+        _qi_exig(ao, D.IMapLevel).MapLevel = nivel
+    return ao
+
+
+def _simbolo_sin_nivel(simbolo):
     D, _ = _mods()
 
     if isinstance(simbolo, SimboloRelleno):
@@ -307,8 +339,7 @@ def _simbolo(simbolo):
         return _qi_exig(fs, D.ISymbol)
 
     if isinstance(simbolo, SimboloLinea):
-        ls = _linea_simple(simbolo.rgb, simbolo.width_pt, simbolo.style)
-        return _qi_exig(ls, D.ISymbol)
+        return _qi_exig(_linea(simbolo), D.ISymbol)
 
     if isinstance(simbolo, SimboloTramado):
         lf = _nobj(D.LineFillSymbol, D.ILineFillSymbol)
@@ -341,8 +372,7 @@ def _simbolo(simbolo):
         # symbol-layer de QGIS encima, como alli.
         ml = _nobj(D.MultiLayerLineSymbol, D.IMultiLayerLineSymbol)
         for capa in simbolo.capas:
-            ml.AddLayer(_qi_exig(_linea_simple(capa.rgb, capa.width_pt,
-                                               capa.style), D.ILineSymbol))
+            ml.AddLayer(_qi_exig(_simbolo(capa), D.ILineSymbol))
         return _qi_exig(ml, D.ISymbol)
 
     if isinstance(simbolo, SimboloMultiCapaMarcador):
@@ -785,7 +815,7 @@ def _color_qgis(paradas, valor):
     return paradas[-1].rgb
 
 
-def _rampa_multiparte(paradas, minimo, maximo, partes=None):
+def _rampa_multiparte(paradas, minimo, maximo, partes=None, ajuste=None):
     """Paradas de QGIS -> IColorRamp multiparte que ArcMap estira entera
     sobre [minimo, maximo] (el min/max del raster).
 
@@ -802,12 +832,16 @@ def _rampa_multiparte(paradas, minimo, maximo, partes=None):
 
     Cada parte es tan corta que el algoritmo de ArcObjects (HSV: no tiene el
     RGB lineal de QGIS, y `esriLinearAlgorithm` no existe) no se separa de la
-    recta: hasta la v0.5.0 se caia en LabLCh y un gris 128 salia 99."""
+    recta: hasta la v0.5.0 se caia en LabLCh y un gris 128 salia 99.
+
+    `ajuste`: AjusteColor, que se aplica al color de cada parte."""
     D, _ = _mods()
     partes = partes or _NIVELES_ESTIRADO
     valores = [minimo + (maximo - minimo) * k / float(partes)
                for k in range(partes + 1)]
     colores = [_color_qgis(paradas, v) for v in valores]
+    if ajuste is not None:
+        colores = [ajuste.aplicar(c) for c in colores]
     multi = _nobj(D.MultiPartColorRamp, D.IMultiPartColorRamp)
     total = 0
     for desde, hasta in zip(colores, colores[1:]):
@@ -879,7 +913,8 @@ def _renderer_estirado(renderer_modelo, raster, rango=None, avisos=None):
     rr.Raster = raster
     rr.Update()
     rsr.BandIndex = 0
-    rsr.ColorRamp = _rampa_multiparte(m.paradas, minimo, maximo)
+    rsr.ColorRamp = _rampa_multiparte(m.paradas, minimo, maximo,
+                                      ajuste=m.ajuste)
     rsr.LabelLow = u"%g" % minimo
     rsr.LabelHigh = u"%g" % maximo
     est = _qi_exig(rsr, CA.IRasterStretch)
@@ -1217,9 +1252,13 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
             minimo = _prop_raster(arcpy, ruta_banda, "MINIMUM")
         with _paso(u"renderer %s del raster"
                    % type(capa_estilo.renderer).__name__):
-            rl.Renderer = _renderer_raster(capa_estilo.renderer, rl.Raster,
-                                           minimo, capa_estilo.avisos,
-                                           rango)
+            rr = _renderer_raster(capa_estilo.renderer, rl.Raster, minimo,
+                                  capa_estilo.avisos, rango)
+            if capa_estilo.renderer.color_nodata is not None:
+                _qi_exig(rr, CA.IRasterDisplayProps).NoDataColor = _color(
+                    capa_estilo.renderer.color_nodata)
+                rr.Update()
+            rl.Renderer = rr
     else:
         rend = capa_estilo.renderer
         if isinstance(rend, RendererValoresUnicos):
@@ -1238,6 +1277,8 @@ def emitir(capa_estilo, ruta_dato, ruta_lyr_salida, dir_tmp):
                     u"dibuja, y una clase puede no casar"
                     % u", ".join(decimales))
         _qi_exig(layer, CA.IGeoFeatureLayer).Renderer = _renderer(rend)
+        if capa_estilo.niveles:
+            _qi_exig(layer, CA.ISymbolLevels).UseSymbolLevels = True
 
     # Opacidad QGIS (0-1) -> transparencia ArcMap (0-100), redondeada al entero
     # que admite ILayerEffects.

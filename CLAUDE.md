@@ -225,6 +225,23 @@ es un WMTS contra la URL base.
   si `Width = 0` y 1 px con cualquier ancho mínimo. Se emite 0,01 pt
   (`_ANCHO_PT_HAIRLINE`). El borde de un marcador sigue saliendo sin borde y con
   aviso (decisión del 2026-09-20).
+- **La línea simple de ArcMap es SIEMPRE redonda** (extremo y unión; medido por
+  render 2026-12-17). QGIS pone `square`/`bevel` por defecto. Otro valor, en
+  línea continua de ≥ 2 pt → `CartographicLineSymbol` (`_extremos`,
+  `emisor._linea`): cap 0/1/2 = flat/round/square, join 0/1/2 =
+  miter/round/bevel. No avisar de `round`: es lo que ArcMap ya pinta.
+- **Niveles de símbolo**: `ISymbolLevels.UseSymbolLevels` en la capa **y**
+  `IMapLevel.MapLevel` en cada capa del símbolo, con −1 en el multicapa que las
+  envuelve; con solo lo primero no cambia nada (medido). QGIS ordena por (pasada,
+  símbolo de la leyenda, symbol-layer): `_niveles_de_simbolo` da un puesto a cada
+  una. Sobreviven al `.lyr` y al `.mxd`.
+- **Brillo/contraste/gamma/invertir** de QGIS se aplican al color ya pintado
+  (también al de NoData): en una banda se hornean en las clases o en la rampa
+  (`modelo.AjusteColor`, fórmula comprobada en los 256 niveles).
+  `IRasterDisplayProps.NoDataColor` va en el renderer, con `Update()` detrás.
+- **Avisos de pérdidas** (`_avisar_perdidas_de_capa`): QGIS escribe todas las
+  propiedades en cualquier estilo; solo se avisa si el valor no es el neutro.
+  `test_perdidas_avisadas` comprueba también que un estilo normal no avise.
 - **`cross`/`cross2`**: QGIS usa solo el trazo. En ArcMap la cruz es una línea
   de 1 px de `Color`, y `OutlineSize` la engorda **por los dos lados**: el grosor
   de QGIS sale con un contorno del mismo color y la MITAD del ancho.

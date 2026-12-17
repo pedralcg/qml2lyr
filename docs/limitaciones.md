@@ -324,6 +324,22 @@ símbolo más fiel posible y **avisa** de la pérdida:
   (medido en los dos programas el 2026-09-25). Hasta esa fecha se emitía como
   una clase `<Null>` y en ArcMap **no se dibujaban** los valores sin categoría.
 
+- **Niveles de símbolo** (desde la v0.8.0): **se reproducen** con los niveles de
+  símbolo de ArcMap, en el orden de QGIS (pasada, clase de la leyenda,
+  symbol-layer). Medido por render: en el cruce de dos carreteras con *casing*
+  no se ve el borde. En un estilo **por reglas** cada regla es una capa de
+  ArcMap: los niveles valen dentro de ella y no entre reglas (se avisa).
+- **Extremos y uniones de línea** (desde la v0.8.0): la línea simple de ArcMap es
+  siempre **redonda**. Si en QGIS son otros que los de por defecto (`flat`,
+  `miter`…), la línea es continua y mide 2 pt o más, se emite como línea
+  cartográfica, que los reproduce (medido por render). Por debajo de 2 pt no se
+  nota y sale la simple, y lo mismo con los de por defecto de QGIS (cuadrado y
+  bisel): en una línea muy gruesa la esquina de ArcMap es algo más redonda.
+- **Sin equivalente en ArcMap 10.5**, y se avisa desde la v0.8.0 si el estilo lo
+  usa: **modo de fusión** de la capa o de las entidades, **efectos** (sombras,
+  resplandores…), **diagramas**, **orden de dibujado por campo**, **escala de
+  referencia** de los símbolos (en ArcMap es del marco de datos) y el borde
+  **discontinuo de un marcador** (sale continuo).
 - **Etiquetas que ArcObjects no acepta**: desde la v0.5.0 la capa sale **sin
   etiquetas** y con aviso, en vez de fallar entera.
 
@@ -351,6 +367,13 @@ símbolo más fiel posible y **avisa** de la pérdida:
   estirado en 0 y los tonos más bajos (hasta ~14 niveles) salen algo más
   oscuros: se avisa.
 
+- **Ajustes de imagen** (desde la v0.8.0): en un ráster de **una banda**, el
+  brillo, el contraste, la gamma y «invertir colores» se **reproducen**
+  cambiando los colores de las clases o de la rampa (medido celda a celda contra
+  QGIS, ±6 niveles); la leyenda de ArcMap enseña, por tanto, los colores ya
+  ajustados. La **saturación**, la escala de grises y el coloreado no, y en un
+  **RGB** o un WMS no viaja ninguno: se avisa.
+- **Color de NoData** (desde la v0.8.0): se reproduce.
 - **Valores ocultos por transparencia** (`rasterTransparency`): ArcMap no tiene
   transparencia por clase. El 100% oculto se reproduce con símbolo nulo
   (p.ej. el 0 "No combustible" de un ráster de modelos de combustible); transparencias

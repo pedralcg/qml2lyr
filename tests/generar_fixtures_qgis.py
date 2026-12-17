@@ -1615,6 +1615,218 @@ def qgz_wmts_pnoa_url_qgis():
     print("escrito", salida)
 
 
+def _pintar(capa, ancho, alto, extension):
+    """Imagen de la capa a 96 ppp y sin suavizado -> QImage."""
+    from qgis.core import QgsMapRendererSequentialJob, QgsMapSettings
+    from qgis.PyQt.QtCore import QSize
+    ajustes = QgsMapSettings()
+    ajustes.setLayers([capa])
+    ajustes.setDestinationCrs(capa.crs())
+    ajustes.setOutputSize(QSize(ancho, alto))
+    ajustes.setOutputDpi(96)
+    ajustes.setFlag(QgsMapSettings.Antialiasing, False)
+    ajustes.setBackgroundColor(QColor("white"))
+    ajustes.setExtent(extension)
+    trabajo = QgsMapRendererSequentialJob(ajustes)
+    trabajo.start()
+    trabajo.waitForFinished()
+    return trabajo.renderedImage()
+
+
+def _linea_casing(borde, centro, ancho_mm):
+    """Dos SimpleLine superpuestas; la de arriba, en la pasada 1."""
+    abajo = QgsSimpleLineSymbolLayer(QColor(borde), ancho_mm)
+    arriba = QgsSimpleLineSymbolLayer(QColor(centro), ancho_mm * 0.6)
+    arriba.setRenderingPass(1)
+    return QgsLineSymbol([abajo, arriba])
+
+
+def qml_niveles_simbolo():
+    """Carreteras con casing y NIVELES DE SIMBOLO: en los cruces no se ve el
+    borde. Las categorias van B, A: con niveles, el orden lo ponen la pasada y
+    la categoria, no las entidades. Imprime el color de QGIS en el cruce de A
+    y B y a 10 px a cada lado (donde iria el borde), y lo mismo sin niveles.
+    Ademas, por reglas (en ArcMap, un .lyr por regla)."""
+    from qgis.core import QgsRectangle, QgsSingleSymbolRenderer
+    capa = _vectorial("cruces.shp", "Cruces")
+    cats = [QgsRendererCategory(v, _linea_casing("#000000", c, 7), v)
+            for v, c in (("B", "#00a0ff"), ("A", "#ffdc00"))]
+    for niveles in (False, True):
+        rend = QgsCategorizedSymbolRenderer("TIPO", cats)
+        rend.setUsingSymbolLevels(niveles)
+        capa.setRenderer(rend)
+        img = _pintar(capa, 800, 400,
+                      QgsRectangle(600000, 4200000, 600200, 4200100))
+        print("   QGIS niveles=%s:" % niveles, [
+            img.pixelColor(240 + dx, 200 + dy).name()
+            for dx, dy in ((0, 0), (10, 0), (-10, 0), (0, 10), (0, -10))])
+    _guardar_qml(capa, "niveles_simbolo.qml")
+    rend = QgsSingleSymbolRenderer(_linea_casing("#000000", "#ffdc00", 7))
+    rend.setUsingSymbolLevels(True)
+    capa.setRenderer(rend)
+    _guardar_qml(capa, "niveles_simbolo_unico.qml")
+    raiz = QgsRuleBasedRenderer.Rule(None)
+    for v, c in (("B", "#00a0ff"), ("A", "#ffdc00")):
+        raiz.appendChild(QgsRuleBasedRenderer.Rule(
+            _linea_casing("#000000", c, 7), filterExp="\"TIPO\" = '%s'" % v,
+            label=v))
+    rend = QgsRuleBasedRenderer(raiz)
+    rend.setUsingSymbolLevels(True)
+    capa.setRenderer(rend)
+    _guardar_qml(capa, "niveles_simbolo_reglas.qml")
+
+
+def qml_extremos_uniones():
+    """Linea de 5 mm con extremo plano y union en inglete, la misma redonda
+    (lo que ya hace ArcMap), la plana de 0,3 mm (no se nota) y un poligono con
+    el borde de 2 mm en inglete."""
+    capa = _vectorial("cruces.shp", "Cruces")
+    for nombre, ancho, extremo, union in (
+            ("plano", 5, Qt.FlatCap, Qt.MiterJoin),
+            ("redondo", 5, Qt.RoundCap, Qt.RoundJoin),
+            ("plano_fino", 0.3, Qt.FlatCap, Qt.MiterJoin)):
+        sl = QgsSimpleLineSymbolLayer(QColor("#c80000"), ancho)
+        sl.setPenCapStyle(extremo)
+        sl.setPenJoinStyle(union)
+        capa.renderer().setSymbol(QgsLineSymbol([sl]))
+        _guardar_qml(capa, "extremos_%s.qml" % nombre)
+    zonas = _vectorial("poligonos.shp", "Zonas")
+    simbolo = _relleno("#ffffcc", 2)
+    simbolo.symbolLayer(0).setPenJoinStyle(Qt.MiterJoin)
+    zonas.renderer().setSymbol(simbolo)
+    _guardar_qml(zonas, "extremos_poligono.qml")
+
+
+def qml_perdidas_vectorial():
+    """Lo que ArcMap no tiene: modo de fusion de la capa y de las entidades,
+    orden de dibujado por campo, escala de referencia, efectos (en el renderer
+    y en una symbol-layer), diagramas y el borde discontinuo de un marcador."""
+    from qgis.core import (
+        QgsDiagramLayerSettings, QgsDiagramSettings, QgsDropShadowEffect,
+        QgsDrawSourceEffect, QgsEffectStack, QgsFeatureRequest,
+        QgsOuterGlowEffect, QgsPieDiagram, QgsSingleCategoryDiagramRenderer)
+    from qgis.PyQt.QtGui import QPainter
+    capa = _vectorial("poligonos.shp", "Zonas")
+    capa.renderer().setSymbol(_relleno("#ffffcc", 0.26))
+    capa.setBlendMode(QPainter.CompositionMode_Multiply)
+    capa.setFeatureBlendMode(QPainter.CompositionMode_Darken)
+    rend = capa.renderer()
+    rend.setOrderBy(QgsFeatureRequest.OrderBy([
+        QgsFeatureRequest.OrderByClause("TIPO", False)]))
+    rend.setOrderByEnabled(True)
+    rend.setReferenceScale(25000)
+
+    def pila(efecto):
+        p = QgsEffectStack()
+        for e in (efecto, QgsDrawSourceEffect()):
+            e.setEnabled(True)
+            p.appendEffect(e)
+        p.setEnabled(True)
+        return p
+    rend.setPaintEffect(pila(QgsDropShadowEffect()))
+    rend.symbol().symbolLayer(0).setPaintEffect(pila(QgsOuterGlowEffect()))
+    ajustes = QgsDiagramSettings()
+    ajustes.categoryAttributes = ['"TIPO"']
+    ajustes.categoryColors = [QColor("#ff0000")]
+    ajustes.categoryLabels = ["t"]
+    diagrama = QgsSingleCategoryDiagramRenderer()
+    diagrama.setDiagram(QgsPieDiagram())
+    diagrama.setDiagramSettings(ajustes)
+    capa.setDiagramRenderer(diagrama)
+    capa.setDiagramLayerSettings(QgsDiagramLayerSettings())
+    _guardar_qml(capa, "perdidas_vectorial.qml")
+
+    # Una pila de efectos encendida que solo dibuja el original no cambia nada.
+    capa = _vectorial("poligonos.shp", "Zonas")
+    neutra = QgsEffectStack()
+    neutra.appendEffect(QgsDrawSourceEffect())
+    neutra.setEnabled(True)
+    capa.renderer().setPaintEffect(neutra)
+    _guardar_qml(capa, "efecto_neutro.qml")
+
+    puntos = _vectorial("puntos.shp", "Hitos")
+    puntos.renderer().setSymbol(QgsMarkerSymbol.createSimple({
+        "name": "circle", "color": "#ff7f00", "size": "6",
+        "outline_color": "#000000", "outline_width": "0.6",
+        "outline_style": "dash"}))
+    _guardar_qml(puntos, "marcador_borde_discontinuo.qml")
+
+
+def qml_raster_ajuste_color():
+    """Brillo, contraste, gamma, invertir y color de NoData en los renderers
+    de una banda; y lo que no se traduce: los mismos ajustes en un RGB y la
+    saturacion. Imprime el color de QGIS en cada celda, por filas."""
+    from qgis.core import (QgsColorRampShader, QgsMultiBandColorRenderer,
+                           QgsRasterShader, QgsSingleBandGrayRenderer,
+                           QgsSingleBandPseudoColorRenderer)
+
+    def capa(fichero="nodata.tif"):
+        c = QgsRasterLayer(os.path.join(DIR_DATOS, fichero), "Ajuste")
+        if not c.isValid():
+            sys.exit("%s no valido (corre antes run_regresion_qml.py)"
+                     % fichero)
+        return c
+
+    def pseudocolor(c, tipo, items):
+        rampa = QgsColorRampShader(0, 240, None, tipo)
+        rampa.setColorRampItemList([
+            QgsColorRampShader.ColorRampItem(v, QColor(col), str(v))
+            for v, col in items])
+        sombreado = QgsRasterShader()
+        sombreado.setRasterShaderFunction(rampa)
+        r = QgsSingleBandPseudoColorRenderer(c.dataProvider(), 1, sombreado)
+        r.setClassificationMin(0)
+        r.setClassificationMax(240)
+        return r
+
+    def ajustar(c, brillo, contraste, gamma, invertir):
+        filtro = c.brightnessFilter()
+        filtro.setBrightness(brillo)
+        filtro.setContrast(contraste)
+        filtro.setGamma(gamma)
+        c.hueSaturationFilter().setInvertColors(invertir)
+
+    valores = (0, 60, 120, 180, 240, 30, 90, 200)
+    colores = ("#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00",
+               "#a65628", "#f781bf", "#808080")
+    casos = {}
+    for nombre in ("paletted", "discreto", "interpolado", "gris"):
+        c = capa()
+        if nombre == "paletted":
+            r = QgsPalettedRasterRenderer(c.dataProvider(), 1, [
+                QgsPalettedRasterRenderer.Class(v, QColor(col), str(v))
+                for v, col in zip(valores, colores)])
+        elif nombre == "discreto":
+            r = pseudocolor(c, QgsColorRampShader.Discrete, [
+                (80, "#38a800"), (190, "#c8b400"), (float("inf"), "#c80000")])
+        elif nombre == "interpolado":
+            r = pseudocolor(c, QgsColorRampShader.Interpolated, [
+                (0, "#2040c0"), (120, "#c0c040"), (240, "#a02020")])
+        else:
+            r = QgsSingleBandGrayRenderer(c.dataProvider(), 1)
+        r.setNodataColor(QColor("#ff00ff"))
+        c.setRenderer(r)
+        casos[nombre] = c
+    ajustar(casos["paletted"], 40, 0, 1.0, False)
+    ajustar(casos["discreto"], 0, 30, 1.0, True)
+    ajustar(casos["interpolado"], 20, 20, 1.4, False)
+    ajustar(casos["gris"], -30, 0, 1.0, True)
+    for nombre, c in sorted(casos.items()):
+        _guardar_qml(c, "raster_ajuste_%s.qml" % nombre)
+        img = _pintar(c, 3, 3, c.extent())
+        print("   QGIS %s:" % nombre, [[img.pixelColor(x, y).name()
+                                        for x in range(3)] for y in range(3)])
+
+    c = capa("rgb.tif")
+    c.setRenderer(QgsMultiBandColorRenderer(c.dataProvider(), 1, 2, 3))
+    ajustar(c, 40, 0, 1.0, False)
+    _guardar_qml(c, "raster_ajuste_rgb.qml")
+    c = casos["gris"]
+    ajustar(c, 0, 0, 1.0, False)
+    c.hueSaturationFilter().setSaturation(50)
+    _guardar_qml(c, "raster_ajuste_saturacion.qml")
+
+
 # Nombre del fichero (sin extension) -> generador.
 GENERADORES = {
     "poligono_simple": qml_poligono_simple,
@@ -1670,6 +1882,10 @@ GENERADORES = {
     "graduado": qml_graduado,
     "postgis": qgz_postgis,
     "wmts_pnoa_url_qgis": qgz_wmts_pnoa_url_qgis,
+    "niveles_simbolo": qml_niveles_simbolo,
+    "extremos_uniones": qml_extremos_uniones,
+    "perdidas_vectorial": qml_perdidas_vectorial,
+    "raster_ajuste_color": qml_raster_ajuste_color,
 }
 
 

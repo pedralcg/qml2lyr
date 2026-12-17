@@ -37,6 +37,10 @@ SHP_POLIGONOS = os.path.join(DIR_DATOS, "poligonos.shp")
 SHP_LINEAS = os.path.join(DIR_DATOS, "lineas.shp")
 SHP_PUNTOS = os.path.join(DIR_DATOS, "puntos.shp")
 RASTER = os.path.join(DIR_DATOS, "paleta.tif")
+#: Lineas que se cruzan entre si y hacen angulo (niveles, extremos y uniones).
+SHP_CRUCES = os.path.join(DIR_DATOS, "cruces.shp")
+#: 3x3 en 8 bits con la celda del centro SIN DATO (255).
+RASTER_NODATA = os.path.join(DIR_DATOS, "nodata.tif")
 GPKG = os.path.join(DIR_DATOS, "zonas.gpkg")
 GPKG_CAPA = GPKG + u"\\main.zonas"
 # Dos campos de texto con nulos: G y R. En la geodatabase son NULL de verdad;
@@ -110,6 +114,28 @@ def _preparar_datos():
                                   arcpy.Point(600100 + i * 100, 4200100)])
             cur.insertRow([arcpy.Polyline(puntos, sr), tipo])
         del cur
+
+    if not arcpy.Exists(SHP_CRUCES):
+        arcpy.CreateFeatureclass_management(DIR_DATOS, "cruces.shp",
+                                            "POLYLINE", spatial_reference=sr)
+        arcpy.AddField_management(SHP_CRUCES, "TIPO", "TEXT", field_length=20)
+        cur = arcpy.da.InsertCursor(SHP_CRUCES, ["SHAPE@", "TIPO"])
+        for tipo, vertices in ((u"A", [(20, 50), (180, 50)]),
+                               (u"B", [(60, 20), (60, 80)]),
+                               (u"A", [(110, 10), (140, 90), (170, 10)])):
+            cur.insertRow([arcpy.Polyline(arcpy.Array([
+                arcpy.Point(600000 + x, 4200000 + y) for x, y in vertices]),
+                sr), tipo])
+        del cur
+
+    if not arcpy.Exists(RASTER_NODATA):
+        import numpy
+        arr = numpy.array([[0, 60, 120], [180, 255, 240], [30, 90, 200]],
+                          dtype="uint8")
+        arcpy.NumPyArrayToRaster(arr, arcpy.Point(600000, 4200000), 10, 10,
+                                 255).save(RASTER_NODATA)
+        arcpy.DefineProjection_management(RASTER_NODATA, sr)
+        arcpy.CalculateStatistics_management(RASTER_NODATA)
 
     if not arcpy.Exists(SHP_PUNTOS):
         arcpy.CreateFeatureclass_management(DIR_DATOS, "puntos.shp", "POINT",
@@ -2515,6 +2541,106 @@ def caso_mxd_plantilla_con_capas(fallos):
             fallos.append(u"ningun aviso dice '%s': %s" % (trozo, avisos))
 
 
+#: QGIS 3.44.15, `generar_fixtures_qgis.py niveles_simbolo`: color en el cruce
+#: de A y B y a 10 px a derecha, izquierda, abajo y arriba.
+COLORES_QGIS_NIVELES = [u"#ffdc00", u"#ffdc00", u"#ffdc00", u"#00a0ff",
+                        u"#00a0ff"]
+
+
+def _colores_en_cruce(ruta_lyr, png):
+    """Los mismos cinco puntos que mira el generador, en un render de ArcMap a
+    96 ppp situado con su world file."""
+    import arcpy
+    mxd = arcpy.mapping.MapDocument(PLANTILLA_MXD)
+    df = arcpy.mapping.ListDataFrames(mxd)[0]
+    df.spatialReference = arcpy.SpatialReference(25830)
+    arcpy.mapping.AddLayer(df, arcpy.mapping.Layer(ruta_lyr))
+    df.extent = arcpy.Extent(600000, 4200000, 600200, 4200100)
+    arcpy.mapping.ExportToPNG(mxd, png, df, df_export_width=800,
+                              df_export_height=400, world_file=True)
+    del mxd
+    a = arcpy.RasterToNumPyArray(png)
+    tfw = [float(v) for v in open(png[:-4] + ".pgw").read().split()]
+    x = int(round((600060 - tfw[4]) / tfw[0]))
+    y = int(round((4200050 - tfw[5]) / tfw[3]))
+    return [u"#%02x%02x%02x" % tuple(int(a[b, y + dy, x + dx])
+                                     for b in range(3))
+            for dx, dy in ((0, 0), (10, 0), (-10, 0), (0, 10), (0, -10))]
+
+
+def caso_niveles_simbolo(fallos):
+    """(R-18) Niveles de simbolo de QGIS -> niveles de simbolo de ArcMap: en
+    el cruce de dos carreteras no se ve el borde. Hasta la v0.7.0 se perdian
+    sin aviso y el borde cortaba el cruce. Comparado por render."""
+    lyr = _salida(u"niveles.lyr")
+    rc, out, err = _lanzar([os.path.join(DIR_QML, "niveles_simbolo.qml"),
+                            SHP_CRUCES, lyr])
+    if not (_json_estricto(out, fallos) or {}).get("ok"):
+        fallos.append(u"no convirtio: %r" % out[:400])
+        return
+    _igual(fallos, _colores_en_cruce(lyr, _salida(u"niveles.png")),
+           COLORES_QGIS_NIVELES, u"colores en el cruce")
+    _igual(fallos, lyr_dump.dump_lyr(lyr).get("niveles_simbolo"), True,
+           u"la capa usa niveles")
+    lyr = _salida(u"multicapa_sin_niveles.lyr")
+    _lanzar([os.path.join(DIR_QML, "linea_multicapa.qml"), SHP_LINEAS, lyr])
+    _igual(fallos, lyr_dump.dump_lyr(lyr).get("niveles_simbolo"), None,
+           u"sin niveles en QGIS, sin niveles en ArcMap")
+
+
+def caso_extremos_uniones(fallos):
+    """(R-18) Extremo plano y union en inglete en una linea gruesa y en el
+    borde de un poligono. La linea simple de ArcMap es siempre redonda (medido
+    por render): la redonda de QGIS y la fina salen como siempre."""
+    for nombre, dato, esperado in (
+            (u"plano", SHP_CRUCES, (u"CartographicLine", 0, 0)),
+            (u"redondo", SHP_CRUCES, (u"SimpleLine", None, None)),
+            (u"plano_fino", SHP_CRUCES, (u"SimpleLine", None, None)),
+            (u"poligono", SHP_POLIGONOS, (u"CartographicLine", 2, 0))):
+        lyr = _salida(u"extremos_%s.lyr" % nombre)
+        _lanzar([os.path.join(DIR_QML, "extremos_%s.qml" % nombre), dato, lyr])
+        s = lyr_dump.dump_lyr(lyr)["renderer"]["simbolo"]
+        s = s.get("contorno", s)
+        _igual(fallos, (s.get("tipo"), s.get("cap"), s.get("join")), esperado,
+               nombre)
+
+
+#: QGIS 3.44.15, `generar_fixtures_qgis.py raster_ajuste_color`: color de cada
+#: celda de nodata.tif (la del centro es NoData), por filas.
+COLORES_QGIS_AJUSTE = {
+    u"discreto": [u"#f93cff #f93cff #0527ff", u"#0527ff #00ff00 #05ffff",
+                  u"#f93cff #0527ff #05ffff"],
+    u"gris": [u"#ffffff #e1e1e1 #a5a5a5", u"#696969 #1eff1e #2d2d2d",
+              u"#ffffff #c3c3c3 #555555"],
+    u"interpolado": [u"#1956f4 #99adad #f4f456", u"#e3993b #ff00ff #d11919",
+                     u"#6284d1 #c9d184 #de7731"],
+    u"paletted": [u"#ff4244 #5fa6e0 #75d772", u"#c076cb #ff28ff #ffa728",
+                  u"#ce7e50 #ffa9e7 #a8a8a8"],
+}
+
+
+def caso_raster_ajuste_color(fallos):
+    """(R-18) Brillo, contraste, gamma, invertir y color de NoData en los
+    renderers de una banda, celda a celda contra QGIS. Hasta la v0.7.0 se
+    perdian sin aviso."""
+    for nombre, filas in sorted(COLORES_QGIS_AJUSTE.items()):
+        lyr = _salida(u"ajuste_%s.lyr" % nombre)
+        rc, out, err = _lanzar([
+            os.path.join(DIR_QML, "raster_ajuste_%s.qml" % nombre),
+            RASTER_NODATA, lyr])
+        if not (_json_estricto(out, fallos) or {}).get("ok"):
+            fallos.append(u"%s no convirtio: %r" % (nombre, out[:400]))
+            continue
+        obtenido = _colores_celdas_arcmap(lyr, _salida(
+            u"ajuste_%s.png" % nombre))
+        for f in range(3):
+            for c in range(3):
+                e = _hex_rgb(filas[f].split()[c])
+                if max(abs(a - b) for a, b in zip(obtenido[f][c], e)) > 6:
+                    fallos.append(u"%s celda (%d, %d): QGIS %r, ArcMap %r"
+                                  % (nombre, f, c, e, obtenido[f][c]))
+
+
 def caso_mxd_verificacion_fallida(fallos):
     """(R-22) Un .mxd que se guarda pero no pasa la verificacion (o que no se
     deja reabrir) sale con `ok: false` y `mxd_en_disco: true`: el plugin decia
@@ -2740,6 +2866,9 @@ CASOS = [
     ("postgis_sin_contrasena", caso_postgis_sin_contrasena),
     ("mxd_fallos_json", caso_mxd_fallos_json),
     ("mxd_plantilla_con_capas", caso_mxd_plantilla_con_capas),
+    ("niveles_simbolo", caso_niveles_simbolo),
+    ("extremos_uniones", caso_extremos_uniones),
+    ("raster_ajuste_color", caso_raster_ajuste_color),
     ("mxd_verificacion_fallida", caso_mxd_verificacion_fallida),
     ("reglas_no_pisa", caso_reglas_no_pisa),
     ("version_arcgis", caso_version_arcgis),
